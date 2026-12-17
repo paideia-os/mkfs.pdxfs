@@ -320,3 +320,5 @@ M3 left open, still true at M5 close:
 wave-level rationale and the full milestone breakdown. See
 [`design/architecture.md`](design/architecture.md) in this repo for the
 internal shape.
+
+- PFS-14b (#2734): `mkfs_format_apply_meta_region` stamps the superblock anchors (epoch 0, meta start = journal LBA + journal blocks, meta count 0) between encode and sign; no data region until a `--size` flag exists.

@@ -572,6 +572,67 @@ module Format = structure {
       }
     }
 
+  // mkfs_format_apply_meta_region(encoded_sb_ptr, journal_size_blocks) -> u64
+  // Stamps the section 5.3 anchors (block-crypto-contract.md) into the RAW encoded superblock, since
+  // the 176-byte summary does not decode _reserved: epoch_counter 0, meta_region_lba_start =
+  // MKFS_JOURNAL_LBA + journal blocks (nonzero: block_for refuses 0; with no data region it equals where
+  // one would start), meta_block_count from pdxb_block_meta_region_block_count. Returns 0 or 0x0C02.
+  // rbx/r12 hold the arguments across calls; r13 only aligns rsp.
+
+  // Data-region blocks mkfs provisions; zero until a --size flag exists.
+  pub let MKFS_META_DATA_BCOUNT : u64 = 0
+
+  pub let mkfs_format_apply_meta_region : (u64, u64) -> u64 !{mem} @{} =
+    fn (encoded_sb_ptr: u64) (journal_size_blocks: u64) -> unsafe {
+      effects: {mem}, capabilities: {},
+      justification: "Stamps the three superblock anchors via the libpdx-volume setters; the meta block count comes from the library formula and its INVALID sentinel is refused. rbx/r12 survive the calls; r13 aligns rsp.",
+      block: {
+        push rbx;
+        push r12;
+        push r13;                           // alignment spacer only, never read
+
+        mov rbx, rdi;                       // encoded_sb_ptr
+        mov r12, rsi;                       // journal_size_blocks
+
+        // ---- Stamp 1: epoch_counter = 0 (contract §4.3 defence #2). ----
+        mov rdi, rbx;
+        mov rsi, 0;
+        call pdxb_sb_set_epoch_counter;
+
+        // ---- Stamp 2: meta_region_lba_start = 10 + journal blocks. ----
+        // = data_region_lba_start + data_region_lba_count (which is 0).
+        mov rdi, rbx;
+        mov rsi, r12;
+        add rsi, 10;                        // MKFS_JOURNAL_LBA
+        call pdxb_sb_set_meta_region_lba_start;
+
+        // ---- Stamp 3: meta_block_count = ceil(data_bcount / 128). ----
+        mov rdi, 0;                         // MKFS_META_DATA_BCOUNT
+        call pdxb_block_meta_region_block_count;
+
+        mov r10, 0xFFFFFFFFFFFFFFFF;        // PDXB_BMETA_LBA_INVALID
+        cmp rax, r10;
+        je mkfs_format_amr_range_fail;
+
+        mov rdi, rbx;
+        mov rsi, rax;
+        call pdxb_sb_set_meta_block_count;
+
+        xor rax, rax;
+        pop r13;
+        pop r12;
+        pop rbx;
+        ret;
+
+      mkfs_format_amr_range_fail:
+        mov rax, 0x0C02;                    // LPV_BMETA_ERR_LBA_RANGE
+        pop r13;
+        pop r12;
+        pop rbx;
+        ret;
+      }
+    }
+
   // ==========================================================================
   // mkfs_format_encode_root_inode() -> ()
   //
@@ -755,6 +816,13 @@ module Format = structure {
         mov rdx, 4096;                      // PDXB_ONDISK_BYTES
         call pdxb_encode_superblock;
         cmp rax, 4096;                      // PDXB_ONDISK_BYTES
+        jne mkfs_format_run_encode_fail;
+
+        // Anchors sit inside the signed range [0, 696): after encode (its zero-fill), before sign.
+        lea rdi, [rip + mkfs_format_sb_encoded];
+        mov rsi, r13;                       // journal_size_blocks
+        call mkfs_format_apply_meta_region;
+        cmp rax, 0;
         jne mkfs_format_run_encode_fail;
 
         // ---- LV11-025 (#25) hook B: on-disk-buffer encryption stamp. ----
