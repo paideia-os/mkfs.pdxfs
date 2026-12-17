@@ -1,5 +1,9 @@
 # mkfs.pdxfs — CHANGELOG
 
+## 1.2.2 (paideia-os#2740)
+
+- Library-owned constants mirrored in `encrypt.pdx`/`quota.pdx` and `MKFS_ELEV_DUR_NS` in `elevate_wire.pdx` are private, so strict binding links one definition.
+
 ## 1.2.1 (PFS-14b #2734)
 
 - `mkfs_format_apply_meta_region` stamps the paired-metadata superblock anchors before signing. No flag or exit-code change.

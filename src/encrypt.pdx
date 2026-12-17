@@ -123,11 +123,11 @@ module Encrypt = structure {
 
   // --- PDXB v2 constants, cited from libpdx-volume/src/pdxb_superblock.pdx
   //     and libpdx-volume/src/pdxb_crypto.pdx respectively. -----------
-  pub let PDXB_VERSION_V2         : u64 = 2       // libpdx-volume
-  pub let PDXB_FLAG_ENCRYPTED     : u64 = 0x02    // libpdx-volume flags bit
-  pub let PDXB_D_OFF_WRAP_NONCE   : u64 = 256     // libpdx-volume on-disk offset
-  pub let PDXB_WRAP_NONCE_BYTES   : u64 = 12      // libpdx-volume nonce length
-  pub let LPV_KEK_LEN             : u64 = 32
+  let PDXB_VERSION_V2         : u64 = 2       // libpdx-volume
+  let PDXB_FLAG_ENCRYPTED     : u64 = 0x02    // libpdx-volume flags bit
+  let PDXB_D_OFF_WRAP_NONCE   : u64 = 256     // libpdx-volume on-disk offset
+  let PDXB_WRAP_NONCE_BYTES   : u64 = 12      // libpdx-volume nonce length
+  let LPV_KEK_LEN             : u64 = 32
   pub let LPV_PASSPHRASE_MAX_BYTES : u64 = 256
 
   // --- LV11-025 (#25) placeholder crypto material. Every one of these

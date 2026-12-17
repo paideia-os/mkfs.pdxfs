@@ -88,8 +88,8 @@ module Quota = structure {
   pub let MKFS_QUOTA_FLAG_QUOTA_SET : u64 = 0x200   // PA_FLAG_QUOTA_SET
 
   // --- PDXB v2 constants, cited from libpdx-volume/src/pdxb_superblock.pdx. -
-  pub let PDXB_VERSION_V2         : u64 = 2       // libpdx-volume
-  pub let PDXB_FLAG_HAS_QUOTA     : u64 = 0x01    // libpdx-volume flags bit
+  let PDXB_VERSION_V2         : u64 = 2       // libpdx-volume
+  let PDXB_FLAG_HAS_QUOTA     : u64 = 0x01    // libpdx-volume flags bit
 
   // ==========================================================================
   // mkfs_quota_apply_flag(summary_ptr, flags) -> ()

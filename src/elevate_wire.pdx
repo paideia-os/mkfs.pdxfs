@@ -363,7 +363,7 @@ module ElevateWire = structure {
   // is a short, single-shot operation, not a long-lived session (issue
   // #26's own framing). Inside libpdx-elevate's
   // [ELV_DUR_MIN_NS=1s, ELV_DUR_MAX_NS=1h] validity window.
-  pub let MKFS_ELEV_DUR_NS : u64 = 30000000000
+  let MKFS_ELEV_DUR_NS : u64 = 30000000000
 
   // target_cap_kind / target_cap_rights for a future mint_ctx_buf: the
   // downstream capability this elevate channel would govern.
