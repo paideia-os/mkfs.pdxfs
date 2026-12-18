@@ -36,7 +36,7 @@ SECTIONS
      * there must not be one. See paideia-os's src/user/true.ld (R31.M2-1595
      * / #1595) for why: a fixed-address gap between .data and .bss stretches
      * the single `data` PT_LOAD across the hole, and the loader maps every
-     * page of that hole. tools/verify-user-image-extent.sh (paideia-os)
+     * page of that hole. tools/gates/verify-user-images.py (paideia-os)
      * fails the build if any PT_LOAD in a linked user image reacquires one.
      */
     .bss (NOLOAD) : ALIGN(4K) {
