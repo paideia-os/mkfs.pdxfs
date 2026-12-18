@@ -542,6 +542,16 @@ module Format = structure {
         mov rsi, 1;                         // MKFS_ROOT_INODE_NO
         call pdxb_sb_set_root_inode;
 
+        // A fresh volume is cleanly unmounted at generation 1, as the kernel and host formatters
+        // write it (volume-fs-substrate.md §2.1); umount advances the generation.
+        mov rdi, rbx;
+        mov rsi, 1;                         // PDXB_SB_FLAG_CLEAN_UNMOUNT
+        call pdxb_sb_set_flags;
+
+        mov rdi, rbx;
+        mov rsi, 1;
+        call pdxb_sb_set_mount_gen;
+
         pop r13;                            // 1.1.1 Bug #3: matches the entry push_r13
         pop r12;
         pop rbx;

@@ -1,6 +1,5 @@
-// --encrypt fails closed. The frozen Argon2id cost (libpdx-volume LPV_ARGON2_M_COST_KIB) cannot fit
-// a user image's page budget, and a cheaper KDF would derive an incompatible KEK, so this image links
-// no KDF until KEK derivation has a home outside it (paideia-os design/tooling/volume-tooling-ux.md §11).
+// --encrypt fails closed. KEK derivation belongs to the volume-key service, not to this image
+// (paideia-os design/pdxfs/kek-derivation-home.md), so mkfs links no KDF.
 
 module Encrypt = structure {
 

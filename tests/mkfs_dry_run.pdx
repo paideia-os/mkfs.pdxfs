@@ -75,16 +75,12 @@ module MkfsDryRun = structure {
   // against it, then confirms it still does not exist. See module header
   // for the full contract.
   // ==========================================================================
-  pub let run : () -> u64 !{mem, sysreg} @{fs} =
+  pub let test_mkfs_dry_run : () -> u64 !{mem, sysreg} @{fs} =
     fn () -> unsafe {
       effects: {mem, sysreg}, capabilities: {fs},
-      justification: "mkfs.pdxfs.1.1.5 fixup (#28): MkfsDryRun::run entry point. Best-effort cleanup: sys_unlink (SC+ ID 81, path_len_hint=255, matching test_file_target_happy.pdx's own convention) against mkfs_dryrun_test_path, return value ignored -- ENOENT is the expected/common case. Phase A: rdi=&mkfs_dryrun_test_path, rsi=0 (label_ptr unset), rdx=4 (journal_size blocks), `call mkfs_sp_emit_dry_run` (src/pipe_wire.pdx) -- the pre-existing fd-1 preview, unchanged since M1/M3-003. Phase B: rdi=&mkfs_dryrun_test_path, `call mkfs_sp_emit_dry_run_fingerprint` (src/pipe_wire.pdx, 1.1.5 #28) -- the new fd-2 fingerprint this landing adds. Neither call touches the target path itself (both only ever sys_write to fd 1 / fd 2 respectively). Assertion: sys_open(rdi=&mkfs_dryrun_test_path, rsi=0 (O_RDONLY), rdx=0 (mode unused), rax=2); `cmp rax,0; jl mkfs_test_dryrun_ok` -- a negative return (ENOENT, expected) confirms no write occurred from either emitter. A non-negative return means a write leaked: sys_close(rax) via SC+ ID 3, then `mov rax,1; ret` (failure). mkfs_test_dryrun_ok: `xor rax,rax; ret` (0, invariant held for both emitters). No register survives any nested call -- every phase re-leas its own pointer. No `add reg,[mem]`. No `test` mnemonic. Labels prefixed mkfs_test_dryrun_.",
+      justification: "Both emitters only write fd 1 and fd 2; the target must still be absent afterwards. The pad keeps the calls aligned.",
       block: {
-        // ---- Best-effort cleanup. ------------------------------------------
-        lea rdi, [rip + mkfs_dryrun_test_path];
-        mov rsi, 255;
-        mov rax, 81;                         // SC+ ID 81 = unlink
-        syscall;
+        sub rsp, 8;
 
         // ---- Phase A: pre-existing fd-1 dry-run preview. -------------------
         lea rdi, [rip + mkfs_dryrun_test_path];
@@ -110,10 +106,12 @@ module MkfsDryRun = structure {
         mov rax, 3;                          // SC+ ID 3 = sys_close
         syscall;
         mov rax, 1;
+        add rsp, 8;
         ret;
 
       mkfs_test_dryrun_ok:
         xor rax, rax;                        // 0: invariant held for both emitters
+        add rsp, 8;
         ret;
       }
     }

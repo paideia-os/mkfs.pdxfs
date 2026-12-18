@@ -1,0 +1,100 @@
+// The image mkfs signs, built in memory: the kernel's probe fields hold, the extension anchors
+// stay out of its reserved-zero range, and --quota sets bit 3 without touching the clean bit.
+// Returns 0 or the failing case. Writing a file needs the signer, which no host build has.
+
+module TestSuperblockImage = structure {
+
+  pub let test_superblock_image : () -> u64 !{mem} @{} =
+    fn () -> unsafe {
+      effects: {mem}, capabilities: {},
+      justification: "rbx holds the case number and r12 the plain image's flags; r13 only aligns rsp.",
+      block: {
+        push rbx;
+        push r12;
+        push r13;
+
+        mov rbx, 1;
+        mov rdi, 4;                      // journal blocks
+        call mkfs_format_build_superblock;
+        lea rdi, [rip + mkfs_format_sb_summary];
+        lea rsi, [rip + mkfs_format_sb_encoded];
+        mov rdx, 4096;
+        call pdxb_encode_superblock;
+        cmp rax, 4096;
+        jne tsi_fail;
+        mov rbx, 2;
+        lea rdi, [rip + mkfs_format_sb_encoded];
+        mov rsi, 4;
+        call mkfs_format_apply_meta_region;
+        cmp rax, 0;
+        jne tsi_fail;
+
+        mov rbx, 3;                      // magic, version 1, block size
+        lea r10, [rip + mkfs_format_sb_encoded];
+        mov_d rax, [r10 + 0];
+        cmp rax, 0x42584450;
+        jne tsi_fail;
+        mov_d rax, [r10 + 4];
+        cmp rax, 1;
+        jne tsi_fail;
+        mov_d rax, [r10 + 24];
+        cmp rax, 4096;
+        jne tsi_fail;
+
+        mov rbx, 4;                      // clean at mkfs, generation 1, no quota/encryption bits
+        mov_d rax, [r10 + 28];
+        mov r12, rax;
+        and rax, 0x19;
+        cmp rax, 1;
+        jne tsi_fail;
+        mov rax, [r10 + 112];
+        cmp rax, 1;
+        jne tsi_fail;
+
+        mov rbx, 5;                      // meta anchors live in ext (+276 start, nonzero)
+        mov rax, [r10 + 276];
+        cmp rax, 0;
+        je tsi_fail;
+
+        mov rbx, 6;                      // kernel reserved-zero range [312, 696)
+        mov rcx, 312;
+      tsi_scan:
+        cmp rcx, 696;
+        jae tsi_scanned;
+        mov rax, [r10 + rcx * 1];
+        cmp rax, 0;
+        jne tsi_fail;
+        add rcx, 8;
+        jmp tsi_scan;
+      tsi_scanned:
+
+        mov rbx, 7;                      // --quota: bit 3 joins, the clean bit is untouched
+        lea rdi, [rip + mkfs_format_sb_summary];
+        mov rsi, 0x200;                  // PA_FLAG_QUOTA_SET
+        call mkfs_quota_apply_flag;
+        lea rdi, [rip + mkfs_format_sb_summary];
+        lea rsi, [rip + mkfs_format_sb_encoded];
+        mov rdx, 4096;
+        call pdxb_encode_superblock;
+        cmp rax, 4096;
+        jne tsi_fail;
+        lea r10, [rip + mkfs_format_sb_encoded];
+        mov_d rax, [r10 + 28];
+        or r12, 0x08;
+        cmp rax, r12;
+        jne tsi_fail;
+
+        xor rax, rax;
+        pop r13;
+        pop r12;
+        pop rbx;
+        ret;
+      tsi_fail:
+        mov rax, rbx;
+        pop r13;
+        pop r12;
+        pop rbx;
+        ret
+      }
+    }
+}

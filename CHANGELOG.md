@@ -1,5 +1,11 @@
 # mkfs.pdxfs — CHANGELOG
 
+## 1.3.1 (paideia-os#2579, #2581)
+
+- A fresh volume carries the clean-unmount flag and `mount_gen` 1, as the kernel and host formatters write it.
+- `--quota` sets flags bit 3 (0x08), after libpdx-volume 1.3.0; bit 0 is the kernel's clean-unmount bit.
+- Tests are L1 (`tools/host-test.sh --gated mkfs.pdxfs`). `test_file_target_happy` is replaced by the in-memory `test_superblock_image`, because a file write needs the signer and the host's `O_TRUNC` differs. The refusal matrix drops the audit phase and the unlink. The device smoke aligns its call.
+
 ## 1.3.0 (paideia-os#2741)
 
 - `--encrypt` is refused before `--dry-run` or any target access: a stderr diagnostic, a `FAIL` record and `MKFS_EXIT_ENCRYPT_UNAVAILABLE`. KEK derivation stays outside the image, which no longer links Argon2id or the runtime's bump pool and so fits the user page budget.

@@ -11,7 +11,7 @@
 //   mkfs_quota_apply_flag(summary_ptr, flags) -> ()
 //     Called BEFORE pdxb_encode_superblock. Iff `flags & PA_FLAG_QUOTA_SET`
 //     (0x200), bumps the summary's version to PDXB_VERSION_V2 via
-//     pdxb_sb_set_version and OR-s PDXB_FLAG_HAS_QUOTA (0x01) into
+//     pdxb_sb_set_version and OR-s PDXB_FLAG_HAS_QUOTA (0x08) into
 //     SBS_OFF_FLAGS via a get_flags/set_flags pair. When the bit is
 //     not set the function returns immediately without touching the
 //     summary. Idempotent + composable with mkfs_encrypt_apply_flag:
@@ -89,7 +89,7 @@ module Quota = structure {
 
   // --- PDXB v2 constants, cited from libpdx-volume/src/pdxb_superblock.pdx. -
   let PDXB_VERSION_V2         : u64 = 2       // libpdx-volume
-  let PDXB_FLAG_HAS_QUOTA     : u64 = 0x01    // libpdx-volume flags bit
+  let PDXB_FLAG_HAS_QUOTA     : u64 = 0x08    // libpdx-volume flags bit 3
 
   // ==========================================================================
   // mkfs_quota_apply_flag(summary_ptr, flags) -> ()
@@ -99,7 +99,7 @@ module Quota = structure {
   //
   // Iff `flags & PA_FLAG_QUOTA_SET` (0x200), bumps the summary's version
   // to PDXB_VERSION_V2 (via pdxb_sb_set_version) and OR-s
-  // PDXB_FLAG_HAS_QUOTA (0x01) into SBS_OFF_FLAGS (via a
+  // PDXB_FLAG_HAS_QUOTA (0x08) into SBS_OFF_FLAGS (via a
   // pdxb_sb_get_flags -> or -> pdxb_sb_set_flags round trip). No-op
   // when the bit is not set. Idempotent, composable with
   // mkfs_encrypt_apply_flag.
@@ -114,7 +114,7 @@ module Quota = structure {
   pub let mkfs_quota_apply_flag : (u64, u64) -> () !{mem} @{} =
     fn (summary_ptr: u64) (flags: u64) -> unsafe {
       effects: {mem}, capabilities: {},
-      justification: "mkfs.pdxfs.LV11-025 (#25) + 1.1.1 fixup (Bug #3): mkfs_quota_apply_flag entry point. push rbx; push r12; push r13 before repurposing either -- r13 is a throwaway third push whose ONLY role is to keep rsp % 16 == 0 across the three nested pdxb_sb_* calls (SysV entry hands us rsp % 16 == 8; two callee-save pushes would leave rsp % 16 == 8 which is a stack-misalignment ABI violation at every call site even though the pdxb_sb_get_flags/_set_flags/_set_version leaves currently tolerate it; three pushes restore rsp % 16 == 0, matching mkfs_encrypt_apply_wrap's rbx/r12/r13 push shape). rbx = summary_ptr, r12 = flags. Flag gate: `mov rax, r12; and rax, 0x200` (PA_FLAG_QUOTA_SET / MKFS_QUOTA_FLAG_QUOTA_SET -- imm16-safe under cmp-imm bounds); `cmp rax, 0; je done` skips the whole body when the bit is not set. On the quota path: (1) pdxb_sb_set_version(rbx, 2=PDXB_VERSION_V2) via `mov rdi, rbx; mov rsi, 2; call pdxb_sb_set_version`. (2) pdxb_sb_get_flags(rbx) via `mov rdi, rbx; call pdxb_sb_get_flags` -> rax = current flags. (3) OR the has-quota bit: `mov r10, rax; or r10, 0x01` (PDXB_FLAG_HAS_QUOTA -- imm8). (4) pdxb_sb_set_flags(rbx, r10) via `mov rdi, rbx; mov rsi, r10; call pdxb_sb_set_flags`. done: pop r12; pop rbx; ret. Every nested call is a pure leaf per its own libpdx-volume/src/pdxb_superblock.pdx justification, so rbx/r12 survive each call transparently. Composable with mkfs_encrypt_apply_flag on the same summary in either order: both set the same version verbatim (idempotent) and OR distinct flag bits into SBS_OFF_FLAGS. No `add reg,[mem]`. No `test`. Labels prefixed mkfs_quota_af_. Frame prologue implicit.",
+      justification: "With --quota, bump the summary to v2 and OR in PDXB_FLAG_HAS_QUOTA; otherwise leave it untouched. The third push keeps the nested calls aligned.",
       block: {
         push rbx;
         push r12;
@@ -137,7 +137,7 @@ module Quota = structure {
         mov rdi, rbx;
         call pdxb_sb_get_flags;
         mov r10, rax;
-        or r10, 0x01;                       // PDXB_FLAG_HAS_QUOTA
+        or r10, 0x08;                       // PDXB_FLAG_HAS_QUOTA
 
         mov rdi, rbx;
         mov rsi, r10;

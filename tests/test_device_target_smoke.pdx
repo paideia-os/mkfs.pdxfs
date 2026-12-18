@@ -142,7 +142,7 @@ module TestDeviceTargetSmoke = structure {
   // Calls mkfs_format_run_device directly and asserts its documented
   // stub return code. See module header for the full contract.
   // ==========================================================================
-  pub let run : () -> u64 !{mem, sysreg} @{fs} =
+  pub let test_device_target_smoke : () -> u64 !{mem, sysreg} @{fs} =
     fn () -> unsafe {
       effects: {mem, sysreg}, capabilities: {fs},
       justification: "Pins the device-target contract: mkfs_format_run_device stays fail-closed (exit 6, ELEVATION_DENIED) while the scoped-elevate gate is a stub. Returns 0 when it holds, 1 when the contract changed and this stub is due for a real write-then-readback smoke.",
@@ -153,7 +153,9 @@ module TestDeviceTargetSmoke = structure {
         xor rsi, rsi;                        // force_flag (unused by the body)
         mov rdx, 1024;                       // journal_size_blocks (unused by the body)
         xor rcx, rcx;                        // flags = 0 (LV11-025)
+        sub rsp, 8;                          // the gate's BLAKE3 call needs rsp % 16 == 0
         call mkfs_format_run_device;
+        add rsp, 8;
 
         cmp rax, 6;                          // MKFS_EXIT_ELEVATION_DENIED (1.2.0 #26 LE-001)
         jne mkfs_test_unexpected;
