@@ -1,5 +1,12 @@
 # mkfs.pdxfs — CHANGELOG
 
+## 1.3.0 (paideia-os#2741)
+
+- `--encrypt` is refused before `--dry-run` or any target access: a stderr diagnostic, a `FAIL` record and `MKFS_EXIT_ENCRYPT_UNAVAILABLE`. KEK derivation stays outside the image, which no longer links Argon2id or the runtime's bump pool and so fits the user page budget.
+- `src/tool_ident.pdx`: `PDX_TOOL_NAME`/`PDX_TOOL_VERSION`, which libpdx-argv's version backend needs to link.
+- `Format::mkfs_format_run`/`mkfs_format_run_device` no longer take `passphrase_fd`.
+- `tests/test_encrypt_refused.pdx` runs on the host under `tools/host-test.sh --any-row`.
+
 ## 1.2.2 (paideia-os#2740)
 
 - Library-owned constants mirrored in `encrypt.pdx`/`quota.pdx` and `MKFS_ELEV_DUR_NS` in `elevate_wire.pdx` are private, so strict binding links one definition.

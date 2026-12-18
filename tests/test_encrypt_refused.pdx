@@ -1,0 +1,61 @@
+// --encrypt is refused with its own exit status and never touches the target. Host-runnable
+// (tools/host-test.sh --any-row). Returns 0 on pass, 1 on a wrong exit status, 2 if the target
+// appeared, 9 if the scratch path already existed (environment, not a refusal bug).
+
+module TestEncryptRefused = structure {
+
+  pub let mkfs_test_enc_path : [u8; 36] = "/tmp/mkfs-pdxfs-encrypt-refused.img\0"
+
+  pub let test_encrypt_refused : () -> u64 !{mem, sysreg} @{fs} =
+    fn () -> unsafe {
+      effects: {mem, sysreg}, capabilities: {fs},
+      justification: "Probes the target before and after the refusal: only absent-then-absent shows the refusal created nothing, and a path that already existed is reported as an environment failure rather than a pass.",
+      block: {
+        push rbx;                            // alignment for the call below
+
+        lea rdi, [rip + mkfs_test_enc_path];
+        xor rsi, rsi;                        // O_RDONLY
+        xor rdx, rdx;
+        mov rax, 2;                          // SC+ ID 2 = sys_open
+        syscall;
+        cmp rax, 0;
+        jl mkfs_test_enc_absent;
+        mov rdi, rax;
+        mov rax, 3;                          // SC+ ID 3 = sys_close
+        syscall;
+        mov rax, 9;
+        pop rbx;
+        ret;
+
+      mkfs_test_enc_absent:
+        lea rdi, [rip + mkfs_test_enc_path];
+        call mkfs_encrypt_refuse;            // src/encrypt.pdx
+        cmp rax, 8;                          // Encrypt::MKFS_EXIT_ENCRYPT_UNAVAILABLE
+        jne mkfs_test_enc_bad_status;
+
+        lea rdi, [rip + mkfs_test_enc_path];
+        xor rsi, rsi;                        // O_RDONLY
+        xor rdx, rdx;
+        mov rax, 2;                          // SC+ ID 2 = sys_open
+        syscall;
+        cmp rax, 0;
+        jl mkfs_test_enc_pass;
+        mov rdi, rax;
+        mov rax, 3;                          // SC+ ID 3 = sys_close
+        syscall;
+        mov rax, 2;
+        pop rbx;
+        ret;
+
+      mkfs_test_enc_bad_status:
+        mov rax, 1;
+        pop rbx;
+        ret;
+
+      mkfs_test_enc_pass:
+        xor rax, rax;
+        pop rbx;
+        ret;
+      }
+    }
+}

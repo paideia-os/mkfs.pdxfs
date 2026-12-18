@@ -91,6 +91,9 @@ is directly callable but is not reachable from any argv-driven
 invocation of the compiled tool at this landing. See
 [[cref: LIMITATIONS]].
 
+---- --encrypt
+Refused (exit 8) before any target access, until KEK derivation has a home outside this image.
+
 ==== EXIT-CODES
 Per `design/tooling/volume-tooling-ux.md`'s own exit-code table,
 extended at M3 for device-target and elevation outcomes:
@@ -116,6 +119,7 @@ extended at M3 for device-target and elevation outcomes:
     7   MKFS_EXIT_UPGRADE_NOT_IMPLEMENTED — `Upgrade::mkfs_upgrade_run`'s
         own stub return code. Not reachable via any argv-driven
         invocation yet (see `--upgrade` above).
+    8   MKFS_EXIT_ENCRYPT_UNAVAILABLE — `--encrypt` was given (see above).
 
 ==== RECORD
 Every invocation emits exactly one `PdxFsFormatRecord@0.1` line to

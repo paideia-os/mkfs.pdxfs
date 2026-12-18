@@ -64,6 +64,7 @@ All four landed at M4.
   (7). `src/main.pdx`'s own dispatch does not branch on
   `PA_FLAG_UPGRADE` yet -- see `src/upgrade.pdx`'s own module header.
   Returns 0 if both phases passed, 1..3 for the first mismatch.
+- `test_encrypt_refused.pdx` — `--encrypt` refusal: exit status and an untouched target. Host-runnable (`tools/host-test.sh --any-row`).
 
 ## Return-code convention
 

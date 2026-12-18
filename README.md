@@ -65,6 +65,7 @@ zeroed journal ring. Re-running it against the same target without
 `--force` it rewrites unconditionally. A `cap:blkdev:` target exits 6
 (`ELEVATION_DENIED`) — this repo holds no broker-endpoint capability
 to prove real elevation with (see `design/architecture.md` §11.5).
+`--encrypt` is refused (exit 8) until KEK derivation has a home outside this image (paideia-os#2741).
 
 ## Depends on
 

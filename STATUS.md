@@ -3,7 +3,7 @@
 **Wave:** R53 (volume tooling — mkfs / mount / umount + shared library)
 **Current milestone:** LV11 (libpdx-volume v1.1 adoption pass, issues
 #24 + #25) — **landed**; supersedes M5 (dual-signed release) — landed.
-**Version:** 1.1.5 (fix #28: fd-2 dry-run fingerprint; #26 LE-001 fd-2 refusal fingerprint — see CHANGELOG.md for why #26 stays open)
+**Version:** 1.3.0 (see CHANGELOG.md)
 
 See `design/tooling/volume-tooling-ux.md` §9.1 in the
 [paideia-os](https://github.com/paideia-os/paideia-os) repo for the
@@ -275,6 +275,8 @@ own version 1.0.0 -> 1.1.0.
       accessors (blocks reserving quota-table LBAs in the on-disk
       layout, which in turn blocks a real per-spec walk of
       `argv_quota_specs` calling `pdxb_quota_row_encode`).
+
+- [x] **paideia-os#2741** — `--encrypt` refused in-OS (`Encrypt::mkfs_encrypt_refuse`) until KEK derivation has a home outside the image.
 
 ## Next milestone
 
