@@ -43,12 +43,11 @@
 //      ElevateWire::mkfs_elev_require_device_write(target_ptr, dev_slot)
 //      (src/elevate_wire.pdx) -- dev_slot comes from
 //      Target::mkfs_dev_parse_slot (src/target.pdx). On MKFS_ELEV_DENY
-//      (the ONLY value this landing's elevate_wire body can ever
-//      produce -- see that file's own header): emit
+//      (the elevate broker granted nothing): emit
 //      PdxFsFormatRecord@0.1 { result_code: ELEVATION_DENIED } via
 //      PipeWire::mkfs_sp_emit_result, commit the audit record with
 //      MKFS_EXIT_ELEVATION_DENIED (6), and exit non-zero. On
-//      MKFS_ELEV_GRANT (real, wired, but unreachable at this landing):
+//      MKFS_ELEV_GRANT:
 //      call Format::mkfs_format_run_device (src/format.pdx, M3 #8 --
 //      itself a documented stub emitting DEVICE_TARGET_STUB), commit,
 //      and exit its return value.
@@ -171,10 +170,10 @@ module Main = structure {
   // _start -- user program entry point. Never returns (every terminal
   // path ends in sys_exit).
   // ==========================================================================
-  pub let _start : () -> () !{mem, sysreg} @{fs, sched} =
+  pub let _start : () -> () !{mem, sysreg} @{fs, sched, cap} =
     fn () -> unsafe {
       effects: {mem, sysreg},
-      capabilities: {fs, sched},
+      capabilities: {fs, sched, cap},
       justification: "Dispatches argv to the help, dry-run, file and device paths. Every path after audit_begin commits the audit record with its exit status before sys_exit. The keyd wrap runs before the target is opened, so a failed wrap destroys no data.",
       block: {
         mov r12, rdi;                       // r12 = argc
@@ -424,15 +423,14 @@ module Main = structure {
         cmp rax, 1;                          // MKFS_ELEV_GRANT
         je mkfs_main_device_grant;
 
-        // ---- MKFS_ELEV_DENY (the only value reachable at this landing). --
+        // ---- MKFS_ELEV_DENY: the broker granted nothing. -----------------
         mov rdi, r15;                        // target_ptr
         mov rsi, 6;                          // FR_RESULT_ELEVATION_DENIED
         xor rdx, rdx;
         call mkfs_sp_emit_result;             // src/pipe_wire.pdx
 
         // ---- 1.1.5 fixup (#26 LE-001 addendum): fd-2 refusal fingerprint. --
-        //      Additive only -- see src/elevate_wire.pdx's own module
-        //      header. Exit code below is UNCHANGED at 6.
+        //      Exit code below is UNCHANGED at 6.
         mov rdi, r15;                         // target_ptr
         call mkfs_elev_emit_le001_refusal;    // src/elevate_wire.pdx (1.1.5, #26)
 
@@ -447,9 +445,8 @@ module Main = structure {
         hlt;
 
       mkfs_main_device_grant:
-        // ---- Real, wired, unreachable at this landing -- see
-        //      src/elevate_wire.pdx's module header. Same arguments as
-        //      mkfs_format_run, so the two Format:: entry points share one ABI.
+        // ---- Granted. Same arguments as mkfs_format_run, so the two
+        //      Format:: entry points share one ABI.
         mov rdi, r15;                        // target_ptr
         mov rax, rbx;
         and rax, 0x1;                        // Argv::PA_FLAG_FORCE

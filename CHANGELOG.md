@@ -1,5 +1,10 @@
 # mkfs.pdxfs — CHANGELOG
 
+## 1.5.0 (paideia-os#2797)
+
+- A device-target format asks svc.elevate-broker for `ELVU_KIND_PDXFS_ADMIN` (`ElevateWire::mkfs_elev_require_device_write`, libpdx-elevate 3.1's `elevate_user_request`) on `_init_caps` slots 27/28 (reply endpoint 30). `mkfs_elevate_open` re-checks the grant (`EX_ELEVATE_REFUSED` without one), `mkfs_elevate_close` releases it, and `mkfs_elevate_write_guard` re-checks it per write. The BLAKE3 scope fingerprint and the kernel-side mint-context constants are gone with the kernel-side client.
+- L1 `test_device_target_smoke`: denied (exit 6) and granted (exit 4) over a stand-in client.
+
 ## 1.4.0 (paideia-os#2579)
 
 - `--encrypt` asks keyd for a fresh DEK wrapped under the passphrase's KEK (paideia-os `design/pdxfs/keyd-protocol.md`) and writes a v2 superblock with `PDXB_FLAG_ENCRYPTED` and the wrapped DEK, salt and nonce at [192, 268). The image links no KDF and never holds the DEK. A failed wrap exits `MKFS_EXIT_ENCRYPT_FAILED` (8, the number the refusal used) before the target is opened.

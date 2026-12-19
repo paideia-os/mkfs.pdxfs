@@ -43,11 +43,10 @@
 #   sys_write of a human-readable line (src/format_record.pdx); the
 #   semantic-pipe framing lands at mkfs.pdxfs.M3-003.
 # - KIND_ELEVATE_CHANNEL is deliberately ABSENT from this decl: mkfs
-#   elevates on demand per the R90-XREPO.011 elevate-broker policy and
-#   never holds an elevate cap ambiently at exec time (matches the
-#   `rm` pattern the round plan pins). src/elevate_wire.pdx's
-#   mkfs_elev_require_device_write remains a fail-closed stub for this
-#   same reason — it holds no KIND_ELEVATE_CHANNEL to call through.
+#   never holds an elevate cap ambiently. A device-target format asks
+#   svc.elevate-broker for R_PDXFS_ADMIN on demand (src/elevate_wire.pdx,
+#   libpdx-elevate's ring-3 client), over the two KIND_IPC_ENDPOINT caps
+#   the image seeds in _init_caps (slots 27/28, reply endpoint 30).
 #
 # See also:
 #   design/architecture/caps-decl-format.md  — format spec (paideia-os)

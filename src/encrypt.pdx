@@ -9,13 +9,20 @@ module Encrypt = structure {
   // Slot 20: send (direction 0) on keyd's endpoint 25; slot 21: receive (direction 1) on this image's
   // reply endpoint 27
   // (paideia-os design/capabilities/loader-seeded-slot-allocation.md). lpv_keyd_call reads both here.
-  pub let _init_caps_count : u64 = 2
-  pub let _init_caps : [u64; 4] = [
+  // Slot 27: send on the elevate broker's endpoint 16; slot 28: receive on this image's reply endpoint 30.
+  // ElevateWire passes this pair, MKFS_ELEV_SEED_OFF bytes in, as libpdx-elevate's seed.
+  pub let _init_caps_count : u64 = 4
+  pub let _init_caps : [u64; 8] = [
     0x0000000A00050014,
     0x0000000000000019,
     0x0000000900050015,
-    0x000000000001001B
+    0x000000000001001B,
+    0x0000000A0005001B,
+    0x0000000000000010,
+    0x000000090005001C,
+    0x000000000001001E
   ]
+  pub let MKFS_ELEV_SEED_OFF : u64 = 32
 
   pub let mut mkfs_enc_req  : [u8; 384] = uninit @align(8)   // LPV_KEYD_REQ_BYTES
   pub let mut mkfs_enc_rep  : [u8; 96] = uninit @align(8)    // LPV_KEYD_REPLY_BYTES

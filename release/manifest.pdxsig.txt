@@ -34,7 +34,7 @@
 format-version:      1
 manifest-schema:     paideia-manifest-pdxsig@1
 package-name:        mkfs.pdxfs
-package-version:     1.0.0
+package-version:     1.5.0
 package-release:     R53-M5
 package-kind:        cli-tool
 package-license:     MIT
@@ -110,10 +110,8 @@ libpdx-audit    >= 0.2.0    # AuditClient::audit_begin/audit_commit (src/audit_w
 libpdx-semantic-pipe   # real, released (v1.0.0); Registry::bind_by_name
                        # is inert (paideia-os#2000) -- src/pipe_wire.pdx
                        # falls back to a line-based textual rendering.
-libpdx-elevate         # real, mature (4844 LOC); this repo holds no
-                       # KIND_ELEVATE_CHANNEL broker-endpoint cap to
-                       # call its real API with -- src/elevate_wire.pdx
-                       # is a fail-closed stub that never reaches it.
+libpdx-elevate         # >= 3.1.0: ring-3 ElevateUser (elevate_user_request/
+                       # _require/_release, ELVU_KIND_PDXFS_ADMIN).
 
 # ---------------------------------------------------------------
 # Substrate contracts — what MUST be present in the runtime for the
@@ -129,8 +127,7 @@ kernel-cap-kind         = KIND_USER (0x190)                 # attribution only, 
 kernel-cap-kind         = KIND_PDXFS_FILE (0x195)           # undeclared-in-practice (bare syscalls)
 kernel-cap-kind         = KIND_BLKDEV (0x42, aka KIND_BLOCK_DEVICE)
 kernel-cap-kind         = KIND_SIG_KEY (0x1A3)              # placeholder, unresolved
-kernel-cap-kind         = KIND_ELEVATE_CHANNEL (0x191)      # placeholder, unresolved
-kernel-cap-kind         = KIND_IPC_ENDPOINT (5)             # placeholder, unresolved
+kernel-cap-kind         = KIND_IPC_ENDPOINT (5)             # seeded: keyd and elevate broker, send + reply receive
 
 # ---------------------------------------------------------------
 # Signature block — dual-signed per design/02-development-environment.md

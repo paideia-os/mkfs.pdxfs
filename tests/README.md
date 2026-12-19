@@ -22,5 +22,5 @@ L1 tests (`tools/host-test.sh --gated mkfs.pdxfs`); each `test_*` returns 0 or i
 - `test_refusal_matrix.pdx`: `mkfs_refuse_check` over PDXB/PDXL/other/absent fixtures and `--force`.
 - `test_encrypt_wrap.pdx`: a failed keyd wrap exits 8 with a zero request; the v2/encrypted stamp and the wrapped-DEK record land where the superblock expects them.
 - `mkfs_dry_run.pdx`: both dry-run emitters leave the target absent.
-- `test_device_target_smoke.pdx`: the device target stays fail-closed (exit 6).
+- `test_device_target_smoke.pdx`: without a live elevate grant the device target is ELEVATION_DENIED (exit 6); under one it is DEVICE_STUB (exit 4). The libpdx-elevate client is a stand-in.
 - `test_upgrade_stub.pdx`: `--upgrade` parses and returns exit 7.

@@ -228,10 +228,8 @@
 // ----------------------------------------------------------------------
 //
 // `mkfs_format_run_device` (new, M3) is what `src/main.pdx`'s
-// device-target dispatch calls once `src/elevate_wire.pdx`'s
-// (fail-closed, always-DENY at this landing) elevation check has been
-// consulted -- see that file's own module header for why the GRANT arm
-// below is real, wired code that is nonetheless unreachable today.
+// device-target dispatch calls once the elevate broker granted
+// `src/elevate_wire.pdx`'s request.
 //
 // Per this issue's own fallback instruction ("If those ops don't exist
 // yet (grep to confirm), STUB..."): a repo-tree grep of
@@ -893,74 +891,15 @@ module Format = structure {
 
   // ==========================================================================
   // mkfs_format_run_device(target_ptr, force_flag, journal_size_blocks, flags) -> u64
-  //   MKFS_EXIT_ELEVATION_DENIED (6) on any EX_ELEVATE_REFUSED from
-  //     the inner elevate gate |
-  //   MKFS_EXIT_DEVICE_STUB      (4) on the (currently unreachable)
-  //     nominal path where the inner gate would return a live row_id
-  //     and no real block-device write ordinal exists to attempt
-  //
-  //   rdi = target_ptr          (the full "cap:blkdev:0xNN" string,
-  //                               already classified TARGET_DEVICE_CAP)
-  //   rsi = force_flag          (unused by this stub body -- accepted so
-  //                               a future real body has it without an
-  //                               ABI change)
-  //   rdx = journal_size_blocks (unused by this stub body, same reason)
-  //   rcx = flags               (LV11-025 argv flags word, unused here)
-  //
-  // Called by src/main.pdx's device-target dispatch only in the (today
-  // unreachable, per src/elevate_wire.pdx's module header) GRANT arm
-  // of the outer mkfs_elev_require_device_write probe. #26 (LE-001
-  // second landing) adds a second, structural inner gate here via
-  // ElevateGate::mkfs_elevate_open (see src/elevate_gate.pdx): every
-  // device-target format attempt now routes through an
-  // acquire+bind_scope+cascade_revoke round-trip inside THIS function
-  // regardless of what the outer probe decided, so the day the outer
-  // probe becomes non-DENY (which itself needs the two cross-repo
-  // blockers documented in src/elevate_gate.pdx to clear), the inner
-  // gate stays fail-closed on its own until the same blockers clear
-  // for it too -- there is no way to reach a real write path with an
-  // unscoped grant even by mistake.
-  //
-  // Pipeline:
-  //   1. call ElevateGate::mkfs_elevate_open(target_ptr, path_len=0)
-  //      -- path_len is 0 (advisory; the inner scope_fp helper is
-  //      NUL-terminated). Today's fail-closed body ALWAYS returns
-  //      EX_ELEVATE_REFUSED; a future live body returns a row_id
-  //      (0..15).
-  //   2. Sentinel check: cmp rax against EX_ELEVATE_REFUSED
-  //      (0xFFFFFFFFEB195C4F). On sentinel: emit FR_RESULT_ELEVATION_
-  //      DENIED (6) via mkfs_sp_emit_result, call ElevateGate::
-  //      mkfs_elevate_close(EX_ELEVATE_REFUSED) -- which short-circuits
-  //      to 0 with no fingerprint emit, honest -- and return
-  //      MKFS_EXIT_ELEVATION_DENIED (6).
-  //   3. Nominal path (unreachable today, wired for the swap-day):
-  //      call mkfs_dev_parse_slot (kept from the M3-001 landing --
-  //      still valuable for its own future body). The M3-001 landing
-  //      has no block-device write syscall to route through
-  //      ElevateWriteGuard::mkfs_elevate_write_guard, so no guarded
-  //      write is emitted at this landing (a real write here would be
-  //      a fabrication of a syscall that does not exist); the guard's
-  //      wire-in happens the day sys_blkdev_write lands. Emit FR_
-  //      RESULT_DEVICE_TARGET_STUB (5) exactly as before, then call
-  //      mkfs_elevate_close(row_id) -- which on a nominal row_id
-  //      would today cascade_revoke + emit "MKFS ELEVATE OK" once
-  //      the elevate_gate live body lands. Return MKFS_EXIT_DEVICE_
-  //      STUB (4).
-  //
-  // Register plan: push rbx + push r12 + push r13 (three callee-save
-  // pushes = 24 bytes; entry rsp%16==8 -> (8-24) mod 16 == 0, aligned
-  // across every nested call). rbx = target_ptr (held across
-  // mkfs_elevate_open, mkfs_dev_parse_slot, mkfs_sp_emit_result,
-  // mkfs_elevate_close); r12 = row_id from mkfs_elevate_open (held
-  // across mkfs_dev_parse_slot + mkfs_sp_emit_result to reach the
-  // trailing mkfs_elevate_close call site with the exact value the
-  // gate returned -- NOT re-derived); r13 = exit-code scratch (0-4-6),
-  // written into rax immediately before the shared epilogue.
+  //   MKFS_EXIT_ELEVATION_DENIED (6) when ElevateGate::mkfs_elevate_open finds no live grant;
+  //   MKFS_EXIT_DEVICE_STUB (4) otherwise: no ring-3 block-write syscall exists, so the body parses
+  //   the slot, emits DEVICE_TARGET_STUB and writes nothing. Either way mkfs_elevate_close gives the
+  //   grant up. rbx = target_ptr, r12 = the gate's answer, r13 = the exit code.
   // ==========================================================================
   pub let mkfs_format_run_device : (u64, u64, u64, u64) -> u64 !{mem, sysreg} @{fs} =
     fn (target_ptr: u64) (force_flag: u64) (journal_size_blocks: u64) (flags: u64) -> unsafe {
       effects: {mem, sysreg}, capabilities: {fs},
-      justification: "Device-target format, a documented stub: every attempt passes the scoped-elevate gate (src/elevate_gate.pdx) first, so no write path is reachable with an unscoped grant. force_flag, journal_size_blocks and flags are accepted for the real body and unused here.",
+      justification: "Device-target format, a documented stub: every attempt re-checks the elevate grant (src/elevate_gate.pdx) first, so no write path is reachable without one. force_flag, journal_size_blocks and flags are accepted for the real body and unused here.",
       block: {
         push rbx;
         push r12;
@@ -968,18 +907,18 @@ module Format = structure {
 
         mov rbx, rdi;                       // rbx = target_ptr
 
-        // ---- Phase 1: inner scoped-elevate gate (src/elevate_gate.pdx). --
+        // ---- Phase 1: the grant re-check (src/elevate_gate.pdx). ---------
         mov rdi, rbx;
         xor rsi, rsi;                       // path_len = 0 (advisory)
         call mkfs_elevate_open;             // src/elevate_gate.pdx
-        mov r12, rax;                       // r12 = row_id | EX_ELEVATE_REFUSED
+        mov r12, rax;                       // r12 = 0 | EX_ELEVATE_REFUSED
 
         // ---- Phase 2: sentinel check. -----------------------------------
         mov r10, 0xFFFFFFFFEB195C4F;        // EX_ELEVATE_REFUSED (imm64 via MOVABS)
         cmp r12, r10;
         jne mkfs_format_rd_nominal;
 
-        // ---- Fail-closed arm (the only reachable arm at this landing). --
+        // ---- Fail-closed arm. ---------------------------------------------
         mov rdi, rbx;
         mov rsi, 6;                         // FR_RESULT_ELEVATION_DENIED
         xor rdx, rdx;
@@ -992,7 +931,7 @@ module Format = structure {
         jmp mkfs_format_rd_epilogue;
 
       mkfs_format_rd_nominal:
-        // ---- Nominal arm (unreachable at this landing -- see header). ---
+        // ---- Nominal arm: a live grant, no block-write syscall yet. ----
         mov rdi, rbx;
         call mkfs_dev_parse_slot;           // src/target.pdx (parsed slot discarded)
 
@@ -1001,8 +940,8 @@ module Format = structure {
         xor rdx, rdx;
         call mkfs_sp_emit_result;           // src/pipe_wire.pdx
 
-        mov rdi, r12;                       // nominal row_id
-        call mkfs_elevate_close;            // src/elevate_gate.pdx (cascade + fingerprint on live body)
+        mov rdi, r12;
+        call mkfs_elevate_close;            // src/elevate_gate.pdx: release + fingerprint
 
         mov r13, 4;                         // MKFS_EXIT_DEVICE_STUB
 

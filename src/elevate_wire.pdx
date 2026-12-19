@@ -1,432 +1,84 @@
-// src/elevate_wire.pdx — mkfs.pdxfs.M3-005 (#12) — libpdx-elevate
-// KIND_BLKDEV(write) elevation request for device targets. Revisited at
-// LE-001 (paideia-os/mkfs.pdxfs#26, "wire elevate gate on block-device
-// format") to fully specify the real call sequence and pin down BOTH
-// concrete blockers that still keep this function's BODY at its M3-005
-// fail-closed DENY. See "LE-001 addendum" below for what this landing
-// changed and why the gate itself is still not live.
+// src/elevate_wire.pdx -- the elevate hop before a device-target format.
 //
-// ----------------------------------------------------------------------
-// LE-001 addendum: the API this issue names now DOES exist -- but two
-// separate, verified blockers still make a real call dishonest to write
-// ----------------------------------------------------------------------
-//
-// The M3-005 header below (kept verbatim for history) found no
-// `elevate_client_acquire`-shaped API at all. That is no longer true:
-// libpdx-elevate has since landed ENH-001..ENH-003 (issues #11/#13/#15)
-// and the real, mature entry points this issue's own desired end-state
-// names are all real, all present, all callable by SysV convention:
-//
-//   ElevateClientAcquire::elevate_client_acquire(caps, dur, req_buf,
-//     reply_ep_id, reply_buf, mint_ctx_buf) -> row_id (<16) | error
-//   ElevateClientCap::elevate_client_cap_bind_scope(row_id, scope_fp)
-//     -> ELCC_OK (0) | ELCC_ERR_BAD_ROW (0xFFFFEA30)
-//   ElevateClientRequire::elevate_client_require_scoped(row_id,
-//     needed_caps, scope_fp) -> ELCA_OK (0) | ELCA_ERR_EXPIRED |
-//     ELCA_ERR_CAPS_INSUFFICIENT | ELCA_ERR_SCOPE_MISMATCH | ...
-//
-// This landing resolves every input value this file's own M3-005 header
-// left open:
-//
-//   target_cap_kind    = 0x42   (KIND_BLKDEV, src/kernel/core/cap/
-//                                 kind_blkdev.pdx -- the landed kind;
-//                                 no longer ambiguous with the doc-alias
-//                                 KIND_BLOCK_DEVICE name, per this
-//                                 repo's own caps.decl note)
-//   target_cap_rights  = 0x00F  (this repo's OWN caps.decl floor for
-//                                 KIND_BLKDEV: "open+write+flush+query" --
-//                                 sourced from caps.decl, not invented)
-//   caps (elevate mask) = 0x01  (MKFS_ELEV_CAP_BLOCK_FORMAT below -- a
-//                                 LOCAL bit-0 reservation in libpdx-
-//                                 elevate's 8-bit ElevateRequest::
-//                                 ELV_CAP_MASK_VALID space. Checked: no
-//                                 org-wide named-capability registry for
-//                                 this space exists anywhere in
-//                                 libpdx-elevate or design/ -- issue
-//                                 #26's own "R_BLOCK_FORMAT" name is
-//                                 aspirational, not a landed constant.
-//                                 This tool owns bit 0 until an org-wide
-//                                 registry exists.)
-//   dur                = 30 s   (MKFS_ELEV_DUR_NS below -- issue #26's
-//                                 own "short lifetime" framing; well
-//                                 inside ElevateRequest::[ELV_DUR_MIN_NS
-//                                 =1s, ELV_DUR_MAX_NS=1h])
-//   scope_fp           = dev_slot (verbatim). elevate_client_cap_
-//                                 bind_scope's own doc is explicit that
-//                                 scope_fp is OPAQUE to the library --
-//                                 no particular hash function is
-//                                 mandated. dev_slot already uniquely
-//                                 identifies the format target, so it
-//                                 satisfies issue #26's own "re-asserts
-//                                 against a different device are
-//                                 refused with ELCA_ERR_SCOPE_MISMATCH"
-//                                 criterion with no blake3 dependency
-//                                 this repo does not have.
-//   reply_ep_id        = STILL UNRESOLVED. elevate_client_send_req's own
-//                                 doc allows 0 ("reply-on-source"), but
-//                                 elevate_client_recv_reply (the OTHER
-//                                 half of the same composed flow) gates
-//                                 `cmp rbx,1; jb bad_ep` -- reply_ep_id
-//                                 MUST be a real endpoint id this
-//                                 process owns, in [1..127]. mkfs.pdxfs
-//                                 has no endpoint-mint call site anywhere
-//                                 in its own tree, so there is no honest
-//                                 non-zero value to supply here either --
-//                                 a second, independent instance of the
-//                                 SAME "no provisioning story for a
-//                                 standalone CLI tool" gap parent_ep_slot
-//                                 already has (see M3-005 header below,
-//                                 unchanged).
-//   requester_pid      = derivable, not yet wired. audit_wire.pdx's own
-//                                 doc records `audit_id = (pid<<32)|
-//                                 local_id`; a future real caller can
-//                                 extract requester_pid = audit_id >> 32
-//                                 from the audit_id main.pdx already
-//                                 computes at mkfs_audit_begin, rather
-//                                 than fabricating a value. Threading
-//                                 audit_id into this function as a third
-//                                 argument is a caller-side ABI change
-//                                 this landing intentionally does NOT
-//                                 make (see "why the body is unchanged"
-//                                 below) -- there is nothing to derive a
-//                                 pid FROM yet if the whole call cannot
-//                                 be placed.
-//
-// So the *design* is now fully specified end-to-end. But actually
-// PLACING an `elevate_client_acquire`/`elevate_client_cap_bind_scope`/
-// `elevate_client_require_scoped` call in this file's body today would
-// be dishonest for a reason that is NEW at this landing, distinct from
-// (and layered ON TOP of) the parent_ep_slot / reply_ep_id gaps above:
-//
-// ----------------------------------------------------------------------
-// Blocker #2 (NEWLY VERIFIED at LE-001): the superproject's own
-// tools/build.sh DELIBERATELY EXCLUDES libpdx-elevate from this tool's
-// link line
-// ----------------------------------------------------------------------
-//
-// paideia-os/tools/build.sh (superproject root, ~lines 209-244, the
-// R64v2 sibling-lib + satellite-tool ELF pipeline) builds
-// mkfs.pdxfs/mount.pdxfs/umount.pdxfs each with
-// `--extra-obj-dir .../libpdx-volume-link --extra-obj-dir
-// .../libpdx-audit-link` -- and that file's own comment says, verbatim:
-// "libpdx-elevate is DELIBERATELY EXCLUDED from the tools' link line:
-// none of mkfs.pdxfs/mount.pdxfs/umount.pdxfs calls any real
-// elevate_client_* symbol at this landing ... pulling those objects in
-// unconditionally would hard-fail the link with undefined references
-// for code no tool ever calls. Revisit this exclusion the day a tool's
-// elevate path stops being a stub." libpdx-elevate's own client-side
-// objects pull in kernel/broker-only symbols (hpet_now_ns, svc_lookup,
-// endpoint_take_pending/write_pending,
-// elevate_channel_cap_mint_inner/revoke, uej_append) that exist in
-// NEITHER libpdx-volume, libpdx-audit, NOR any tool's own tree -- so a
-// bare `ld` link of mkfs.pdxfs's objects plus a raw libpdx-elevate
-// build-out/ directory hard-fails with undefined references, exactly as
-// that comment predicts. This is verified by reading the actual
-// tools/build.sh source, not inferred.
-//
-// Placing a real `call elevate_client_acquire` in THIS file today would
-// therefore break the very next superproject `bash tools/build.sh` run
-// -- not because the call is wrong, but because the object graph it
-// depends on is not on mkfs.pdxfs's link line. Fixing that requires a
-// superproject-level change (adding a `libpdx-elevate` entry to that
-// script's own per-lib filtered-staging loop at ~lines 285-299, the
-// same pattern already used for libpdx-volume/libpdx-audit, then adding
-// a matching `--extra-obj-dir` to the SAT_APPS build invocation at
-// ~lines 305-312) -- explicitly out of scope for a satellite-only
-// dispatch against this repo alone.
-//
-// ----------------------------------------------------------------------
-// Why this function's body is UNCHANGED at this landing
-// ----------------------------------------------------------------------
-//
-// Two independent, verified blockers -- no honest parent_ep_slot/
-// reply_ep_id value to supply (unchanged from M3-005), AND a build
-// graph that does not yet link libpdx-elevate into this tool at all
-// (new at LE-001) -- both have to clear before a real call here is
-// buildable, let alone honest. Landing a real call now would either
-// silently fabricate the missing broker-provisioning inputs (the exact
-// trap this file's own M3-005 header already documents avoiding) or
-// break the next full build for a reason with no fix reachable from
-// this repo. `mkfs_elev_require_device_write` therefore keeps its
-// M3-005 body verbatim: always returns `MKFS_ELEV_DENY`, an honest
-// answer to "can this process prove it holds elevation" when no real
-// request can be constructed OR linked. The four `MKFS_ELEV_*`
-// constants below (cap mask, duration, target kind/rights) are pure
-// data -- no external symbol reference, safe to land today -- so the
-// day BOTH blockers clear, only this function's BODY needs the
-// three-call sequence described above; every input it needs already
-// has a named, resolved constant to read from.
-//
-// ----------------------------------------------------------------------
-// M3-005 (#12) landing: fail-closed STUB -- kept verbatim for history
-// ----------------------------------------------------------------------
-//
-// This issue's own task text described calling
-// `elevate_client_require(RESOURCE_KIND=KIND_BLOCK_DEVICE, action=WRITE,
-// target=<dev_slot>)`. A full read of `libpdx-elevate`'s source at that
-// time found NO such function shape anywhere: there was no
-// `RESOURCE_KIND`/`action` vocabulary, no `KIND_BLOCK_DEVICE`- or
-// `KIND_BLKDEV`-specific entry point, and "target" was never a device
-// slot or URI. The library's real model was already a capability-
-// BITMASK handle, opaque to the library itself -- unchanged by
-// everything ENH-001..003 later added on top:
-//
-//   elevate_client_acquire(caps, dur, req_buf, reply_ep_id, reply_buf,
-//                           mint_ctx_buf) -> row_id (u64, <16) | error
-//     -- mints a new elevation "row" via a broker request. REQUIRES the
-//        caller to already hold a KIND_IPC_ENDPOINT cap over the
-//        elevate broker at `mint_ctx_buf`'s `parent_ep_slot` field --
-//        `libpdx-elevate`'s own caps.decl/README are explicit that this
-//        prerequisite cap is "declared by whatever the caller links this
-//        library into, not by libpdx-elevate" itself.
-//   elevate_client_require(row_id, needed_caps) -> ELCA_OK (0) |
-//     ELCA_ERR_EXPIRED | ELCA_ERR_CAPS_INSUFFICIENT | ...
-//     -- checks an ALREADY-ACQUIRED row's bitmask against `needed_caps`.
-//        Takes a `row_id` (a handle into a 16-slot in-process table this
-//        SAME process populated via `elevate_client_acquire`), never a
-//        resource kind, action, or target device.
-//
-// `mkfs.pdxfs` has no `parent_ep_slot` -- this repo's own `caps.decl`
-// (M1 landing) declares `KIND_ELEVATE_CHANNEL = 0x191` as absent by
-// design, "mkfs elevates on demand per the R90-XREPO.011 elevate-broker
-// policy and never holds an elevate cap ambiently at exec time" -- and
-// design/user/fs-tools-caps.md §2.1 (paideia-os) confirms this is the
-// INTENDED policy, not a gap to close by promoting the kind to
-// mandatory. No design doc or osarch coordination point has since
-// minted mkfs.pdxfs a real broker endpoint cap. Without that cap, this
-// file cannot construct a real `elevate_client_acquire` call at all --
-// there is no `req_buf`/`mint_ctx_buf` this repo could honestly fill in
-// that a real broker-provisioning mechanism has actually granted.
-//
-// Rather than fabricate a plausible-looking `elevate_client_acquire`/
-// `elevate_client_require` call sequence against fields this repo
-// cannot honestly populate (which would look real without being real --
-// the same trap `src/pipe_wire.pdx`'s own module header documents
-// avoiding for the semantic-pipe schema-hash question), `mkfs_elev_
-// require_device_write` always returns `MKFS_ELEV_DENY`. This is not a
-// fabricated denial of a request that was never sent -- it is this
-// file's own honest, fail-closed answer to "can this process prove it
-// holds write elevation over this block device": since no real
-// elevation request can be constructed at all (both blockers above),
-// "cannot prove GRANT" and "DENY" are the same externally observable
-// outcome, and this repo's security posture (matching `src/refusal.pdx`'s
-// own non-blank-target refusal discipline) treats an unprovable claim as
-// a denial rather than an implicit grant.
-//
-// `src/main.pdx`'s device-target dispatch therefore ALWAYS takes the
-// `FormatRecord::FR_RESULT_ELEVATION_DENIED` exit for a `cap:blkdev:`
-// target at this landing (see that file's own header) -- exit code 6,
-// distinct from every `mkfs_format_run_device` failure exit, which is
-// this repo's own existing answer to LE-001's "distinct error code so
-// the caller can distinguish 'no permission' from 'format failed'"
-// acceptance bar. The `MKFS_ELEV_GRANT` return value and the GRANT arm
-// of the caller's dispatch are real, wired code paths -- not dead code
-// removed for tidiness -- kept so the day both LE-001-addendum blockers
-// clear, only this function's BODY needs to change to the three-call
-// sequence documented above -- no caller-side change beyond, at most,
-// threading `audit_id` in as a third argument for `requester_pid`.
-//
-// ----------------------------------------------------------------------
-// Encoder-gap discipline
-// ----------------------------------------------------------------------
-//
-// No `add reg, [mem]` anywhere. No `test` mnemonic. Reserved-label
-// discipline: every branch label in this file is prefixed `mkfs_elev_`.
-//
-// Upstream: paideia-satellites/libpdx-elevate (README.md "Callers"
-// section, src/elevate_client_acquire.pdx, src/elevate_client_require.pdx,
-// src/elevate_client_cap.pdx); design/tooling/volume-tooling-ux.md §2.1
-// (paideia-os, KIND_ELEVATE_CHANNEL); design/user/fs-tools-caps.md §2.1
-// (paideia-os, this tool's confirmed on-demand-elevate policy); this
-// repo's own caps.decl (M4-001 landing, KIND_ELEVATE_CHANNEL "deliberately
-// ABSENT" note, unchanged by this file); paideia-os/tools/build.sh
-// (~lines 209-244, the libpdx-elevate link-exclusion this addendum
-// verifies); mount.pdxfs's own src/mint_wire.pdx (M6-002, #22 -- the
-// sibling precedent for a real-but-gated wire-through, there delegating
-// through libpdx-volume, which IS on that tool's link line, rather than
-// through libpdx-elevate directly); umount.pdxfs's own src/elevate.pdx
-// (the identical fail-closed posture over the identical parent_ep_slot
-// gap, not yet revisited against this addendum's build-exclusion
-// finding).
-
-// ----------------------------------------------------------------------
-// 1.1.5 fixup addendum: LE-001 fd-2 refusal fingerprint (additive only --
-// does NOT close #26)
-// ----------------------------------------------------------------------
-//
-// A fresh re-verification at this landing confirms NOTHING has changed
-// since commit 4a42ef5 ("LE-001: specify real elevate wire design; do
-// not wire it yet") about either blocker the LE-001 addendum above
-// documents: `paideia-os/tools/build.sh` still builds this tool with
-// only `--extra-obj-dir .../libpdx-volume-link --extra-obj-dir
-// .../libpdx-audit-link --extra-obj-dir .../libpdx-argv-link` (grepped
-// fresh against the superproject root at this landing) -- libpdx-elevate
-// is still absent from the link line -- and this repo still holds no
-// `KIND_ELEVATE_CHANNEL` broker-endpoint capability to construct an
-// honest `parent_ep_slot`/`reply_ep_id` with. Both are cross-repo /
-// cross-milestone blockers (a superproject build.sh change; osarch-
-// coordinated broker-cap provisioning for standalone CLI tools) outside
-// what a satellite-only dispatch against this repo alone can resolve --
-// see the addendum above for the full verification trail.
-//
-// What THIS landing adds is a distinct, grep-friendly fd 2 (stderr)
-// fingerprint for the one path that already IS real and wired:
-// `src/main.pdx`'s device-target DENY arm, which today always fires for
-// a `cap:blkdev:` target. `mkfs_elev_emit_le001_refusal` below writes
-// `[mkfs.pdxfs.LE-001 EACCES]\n` to fd 2, called IN ADDITION to (never
-// instead of) the existing `PdxFsFormatRecord@0.1 { result_code:
-// ELEVATION_DENIED }` fd-1 record `mkfs_sp_emit_result` already emits.
-// The process exit code is UNCHANGED at 6 (`FormatRecord::
-// FR_RESULT_ELEVATION_DENIED` / `format.pdx`'s own
-// `MKFS_EXIT_ELEVATION_DENIED`) -- this repo's `RELEASE-1.0.0.md`,
-// `README.md`, and `STATUS.md` all document exit 6 as the released,
-// stable "elevation denied" contract; renaming it (e.g. to the exit 13
-// this issue's own generic task text suggested) would be an undocumented
-// breaking ABI change for a public, already-shipped v1.0.0 exit code,
-// made without the superproject-level and osarch coordination such a
-// change would need. A new, ADDITIVE fd-2 line carries no such risk.
-//
-// This addendum therefore makes the device-target refusal path more
-// operator/script-greppable (issue #26's own spirit: "mkfs.pdxfs stops
-// being an unaudited super-destructive path"), but does NOT close #26 --
-// the real `elevate_client_acquire` + `elevate_client_cap_bind_scope` +
-// `elevate_client_require_scoped` + `elevate_client_cap_revoke_cascade`
-// round trip against a live broker, scope-bound per target device, that
-// issue #26's own acceptance criteria describe, still cannot be honestly
-// constructed or linked from this repo alone. Recommend #26 stay open
-// (or be re-scoped into a tracked cross-repo follow-up covering the
-// build.sh link-line change + osarch broker-cap provisioning) rather
-// than being marked resolved by this fingerprint-only landing.
-//
-// Encoder-gap discipline (restated): no `add reg,[mem]`; no `test`
-// mnemonic; every new branch label in this addendum (none needed --
-// `mkfs_elev_emit_le001_refusal` is a straight-line body) is prefixed
-// `mkfs_elev_`.
-//
-// ----------------------------------------------------------------------
-// Wave-o hygiene addendum: naming #26's blocker precisely --
-// KIND_ELEVATE_CHANNEL broker cap is not allocated at boot for
-// mkfs.pdxfs
-// ----------------------------------------------------------------------
-//
-// The LE-001 addendum above already establishes, in careful cross-
-// referenced detail, that this repo holds no `KIND_ELEVATE_CHANNEL`
-// broker-endpoint capability to build a real `parent_ep_slot`/
-// `reply_ep_id` with. This addendum exists purely to state that same
-// fact in the one sentence #26 itself is filed against, so a reader
-// searching for the issue's own wording finds it without walking the
-// full addendum trail above:
-//
-//   The KIND_ELEVATE_CHANNEL broker cap is not allocated at boot for
-//   mkfs.pdxfs. No init-time mechanism hands this process (or any
-//   standalone CLI tool exec'd outside a long-lived session) an
-//   elevate-channel capability slot to present to
-//   `elevate_client_acquire`. This is a BOOT-TIME provisioning gap,
-//   distinct from (and upstream of) the link-line exclusion blocker:
-//   even with libpdx-elevate on mkfs.pdxfs's link line, there is
-//   still no cap in this process's table for a real call to name.
-//
-// What closing this gap requires is now written up separately, since
-// it is an init/broker-side design question, not something this
-// tool's own tree can resolve: see
-// `design/mkfs-elevate-cap-provisioning.md` (this repo) for the
-// init-side cap-mint-pool + hand-off contract sketch. That document
-// does not change this file's behaviour; it exists so the
-// cross-repo/osarch follow-up #26 needs has a concrete starting
-// proposal instead of only a documented absence.
+// Formatting a block device asks svc.elevate-broker for R_PDXFS_ADMIN through libpdx-elevate's
+// ring-3 client, on the send and receive caps Encrypt's _init_caps seeds. ElevateGate re-checks the
+// grant before the format body and gives it up after; ElevateWriteGuard re-checks it per write. The
+// kernel claims the reply endpoint at boot (paideia-os ElevateBroker's reply endpoints).
 
 module ElevateWire = structure {
 
-  // --- 1.1.5 (#26 LE-001 addendum): fd-2 refusal fingerprint literal.
-  //     Length verified via `python3 -c "print(len(...))"`. ---------------
+  // Emitted on fd 2 when the request is refused, ahead of ELEVATION_DENIED.
   pub let elev_lit_le001_refusal     : [u8; 28] = "[mkfs.pdxfs.LE-001 EACCES]\n\0"
   pub let elev_lit_le001_refusal_len : u64 = 27
 
-  // --- mkfs_elev_require_device_write return values. ---------------------
   pub let MKFS_ELEV_DENY  : u64 = 0
   pub let MKFS_ELEV_GRANT : u64 = 1
 
-  // --- LE-001 addendum: fully-resolved inputs for the real call sequence,
-  //     pure data (no external symbol reference -- safe to land ahead of
-  //     the body itself). See the module header for the sourcing of each
-  //     value. -------------------------------------------------------------
+  // The grant (ELVU_GRANT_BYTES). A device format always needs one, so an empty record refuses.
+  pub let mut mkfs_elev_grant : [u64; 3] = uninit @align(8)
 
-  // Local elevate-broker capability-mask bit reserved for "format a
-  // block device" -- bit 0 of libpdx-elevate's 8-bit
-  // ElevateRequest::ELV_CAP_MASK_VALID space. No org-wide named-
-  // capability registry for this space exists yet (checked: absent from
-  // both libpdx-elevate and design/) -- this is mkfs.pdxfs's own
-  // reservation until one does.
-  pub let MKFS_ELEV_CAP_BLOCK_FORMAT : u64 = 0x01
-
-  // Bounded lifetime for the format elevate grant: 30 seconds. A format
-  // is a short, single-shot operation, not a long-lived session (issue
-  // #26's own framing). Inside libpdx-elevate's
-  // [ELV_DUR_MIN_NS=1s, ELV_DUR_MAX_NS=1h] validity window.
-  let MKFS_ELEV_DUR_NS : u64 = 30000000000
-
-  // target_cap_kind / target_cap_rights for a future mint_ctx_buf: the
-  // downstream capability this elevate channel would govern.
-  // KIND_BLKDEV = 0x42 (src/kernel/core/cap/kind_blkdev.pdx, the landed
-  // kind). Rights 0x00F matches this repo's OWN caps.decl floor for
-  // KIND_BLKDEV ("open+write+flush+query"), not a fabricated value.
-  pub let MKFS_ELEV_TARGET_KIND_BLKDEV   : u64 = 0x42
-  pub let MKFS_ELEV_TARGET_RIGHTS_BLKDEV : u64 = 0x00F
-
-  // ==========================================================================
-  // mkfs_elev_require_device_write(target_ptr, dev_slot) -> u64
-  //   (MKFS_ELEV_DENY | MKFS_ELEV_GRANT -- see module header: DENY is the
-  //   only value this landing's body can ever produce)
-  //
-  //   rdi = target_ptr  (the full "cap:blkdev:0xNN" string; unused by
-  //                       this landing's body -- kept as a parameter so a
-  //                       future real body has it available without an
-  //                       ABI change, since a real elevate_client_acquire
-  //                       call would need it for audit/logging context)
-  //   rsi = dev_slot     (the parsed device-cap slot number,
-  //                       src/target.pdx's mkfs_dev_parse_slot output;
-  //                       unused by this landing's body for the same
-  //                       reason -- a future real body would also read
-  //                       this as the elevate_client_cap_bind_scope /
-  //                       elevate_client_require_scoped scope_fp, per
-  //                       the LE-001 addendum above)
-  //
-  // Pure leaf, no branches, no nested call, no push/pop.
-  // ==========================================================================
-  pub let mkfs_elev_require_device_write : (u64, u64) -> u64 !{} @{} =
+  // mkfs_elev_require_device_write(target_ptr, dev_slot) -> MKFS_ELEV_GRANT | MKFS_ELEV_DENY
+  //   DENY for a refusal or a broker never reached. The arguments name the device for the caller's
+  //   record; the broker's R_PDXFS_ADMIN takes no key.
+  pub let mkfs_elev_require_device_write : (u64, u64) -> u64 !{mem, sysreg} @{cap, sched} =
     fn (target_ptr: u64) (dev_slot: u64) -> unsafe {
-      effects: {}, capabilities: {},
-      justification: "mkfs.pdxfs.M3-005 (#12), revisited at LE-001 (#26): mkfs_elev_require_device_write entry point. target_ptr (rdi) and dev_slot (rsi) are accepted but READ BY NOTHING in this landing's body -- see module header's LE-001 addendum for the fully-specified real call sequence and the two independent, verified blockers (no honest parent_ep_slot/reply_ep_id value to supply; paideia-os/tools/build.sh deliberately excludes libpdx-elevate from this tool's link line) that keep it from being placed here today. `mov rax, 0` (MKFS_ELEV_DENY) unconditionally; `ret`. Pure leaf -- no push/pop, no `add reg,[mem]`, no `test`. Labels prefixed mkfs_elev_ (none needed -- no branch).",
+      effects: {mem, sysreg}, capabilities: {cap, sched},
+      justification: "Only the broker's grant lets a device be formatted; every other answer of the client denies.",
       block: {
-        mov rax, 0;                          // MKFS_ELEV_DENY (fail-closed; see module header)
+        sub rsp, 8;
+        mov rdi, ELVU_KIND_PDXFS_ADMIN;
+        xor rsi, rsi;                        // the kind takes no key
+        mov rdx, ELV_CAP_R_WRITE;            // the window: ElevateRequest's write ceiling
+        lea rcx, [rip + _init_caps];
+        mov rax, MKFS_ELEV_SEED_OFF;
+        add rcx, rax;
+        lea r8, [rip + mkfs_elev_grant];
+        call elevate_user_request;
+        add rsp, 8;
+        cmp rax, 0;                          // ELVU_OK
+        jne mkfs_elev_rq_denied;
+        mov rax, 1;                          // MKFS_ELEV_GRANT
         ret;
+      mkfs_elev_rq_denied:
+        xor rax, rax;                        // MKFS_ELEV_DENY
+        ret
       }
     }
 
-  // ==========================================================================
-  // mkfs_elev_emit_le001_refusal(target_ptr) -> ()
-  //     (1.1.5, #26 LE-001 addendum -- see module header)
-  //
-  //   rdi = target_ptr  (NUL-terminated <target> string; unused by this
-  //                       body -- the fingerprint is a fixed literal, not
-  //                       target-specific, matching the compact
-  //                       single-line shape issue #26's own task text
-  //                       asked for; kept as a parameter so a future
-  //                       caller can extend this to an audit/logging
-  //                       context without an ABI change)
-  //
-  // Writes exactly one line to fd 2 (stderr): "[mkfs.pdxfs.LE-001
-  // EACCES]\n" via a single sys_write. Called by src/main.pdx's
-  // mkfs_main_target_device DENY arm, IN ADDITION to the existing
-  // PdxFsFormatRecord@0.1 fd-1 record -- see this file's own module
-  // header for why this does not change the exit-code contract.
-  //
-  // Pure leaf: rax/rdi/rsi/rdx are all SysV caller-save; no push/pop.
-  // ==========================================================================
+  // mkfs_elev_require() -> 0 for a live grant, else an ELVU_ERR_* (ELVU_ERR_NO_GRANT when none was granted).
+  pub let mkfs_elev_require : () -> u64 !{mem, sysreg} @{} =
+    fn () -> unsafe {
+      effects: {mem, sysreg}, capabilities: {},
+      justification: "The device step's own check: a grant that lapsed since the request refuses here.",
+      block: {
+        sub rsp, 8;
+        lea rdi, [rip + mkfs_elev_grant];
+        mov rsi, ELVU_KIND_PDXFS_ADMIN;
+        xor rdx, rdx;
+        call elevate_user_require;
+        add rsp, 8;
+        ret
+      }
+    }
+
+  // mkfs_elev_release() -> (): the format is done; nothing after it reuses the grant.
+  pub let mkfs_elev_release : () -> () !{mem} @{} =
+    fn () -> unsafe {
+      effects: {mem}, capabilities: {},
+      justification: "Gives the grant up before its window ends.",
+      block: {
+        sub rsp, 8;
+        lea rdi, [rip + mkfs_elev_grant];
+        call elevate_user_release;
+        add rsp, 8;
+        ret
+      }
+    }
+
   pub let mkfs_elev_emit_le001_refusal : (u64) -> () !{mem, sysreg} @{fs} =
     fn (target_ptr: u64) -> unsafe {
       effects: {mem, sysreg}, capabilities: {fs},
-      justification: "mkfs.pdxfs.1.1.5 fixup (#26 LE-001 addendum): mkfs_elev_emit_le001_refusal entry point. target_ptr (rdi) is accepted but read by nothing in this body -- the fingerprint is a fixed literal (see this function's own header for why). sys_write(2, elev_lit_le001_refusal, 27) -- SC+ ID 1, fd=2 (stderr), rdi/rsi/rdx/rax all freshly loaded. ret. Pure leaf -- rax/rdi/rsi/rdx all SysV caller-save, no push/pop, no callee-save register touched. No `add reg,[mem]`, no `test` mnemonic. No branch -- straight-line body, no label needed.",
+      justification: "A fixed fd-2 fingerprint for the refusal; target_ptr is unused.",
       block: {
         mov rdi, 2;
         lea rsi, [rip + elev_lit_le001_refusal];
