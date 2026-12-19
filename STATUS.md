@@ -278,6 +278,7 @@ own version 1.0.0 -> 1.1.0.
 
 - [x] **paideia-os#2741** — `--encrypt` refused in-OS (`Encrypt::mkfs_encrypt_refuse`) until KEK derivation has a home outside the image.
 - [x] **paideia-os#2579** — `--encrypt` wraps through keyd (`Encrypt::mkfs_encrypt_wrap`); the refusal is gone.
+- [x] **paideia-os#2579** — an in-OS file target is written unsigned and reported `UNSIGNED_OK`, where it used to fail at the sign stub.
 
 ## Next milestone
 

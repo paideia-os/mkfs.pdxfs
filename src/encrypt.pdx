@@ -26,7 +26,7 @@ module Encrypt = structure {
   pub let mkfs_msg_encrypt_failed_len : u64 = 41
 
   // mkfs_encrypt_wrap(passphrase_fd, target_ptr) -> 0 | MKFS_EXIT_ENCRYPT_FAILED
-  //   Reads the passphrase into keyd's request and asks keyd for a wrapped DEK, kept in mkfs_enc_wrap.
+  //   Reads the fd's first line into keyd's request and asks keyd for a wrapped DEK, kept in mkfs_enc_wrap.
   //   On failure it writes the diagnostic and the FAIL record (error: the LPV_KEYD_* status, or 0 for
   //   an unreadable passphrase). The request is zero on return.
   pub let mkfs_encrypt_wrap : (u64, u64) -> u64 !{mem, sysreg} @{fs, cap, sched} =
@@ -39,16 +39,11 @@ module Encrypt = structure {
         push r13;
         mov rbx, rsi;
 
-        lea rsi, [rip + mkfs_enc_req];
-        add rsi, 128;                        // LPV_KEYD_REQ_PASS
-        mov rdx, 256;                        // LPV_KEYD_PASS_MAX
-        mov rax, 0;                          // sys_read (rdi = passphrase_fd)
-        syscall;
+        lea rsi, [rip + mkfs_enc_req];       // rdi = passphrase_fd
+        call lpv_keyd_read_passphrase;       // libpdx-volume keyd_wire.pdx: the fd's first line
         xor r12, r12;
         cmp rax, 0;
-        jle mkfs_enc_wr_fail;
-        lea r10, [rip + mkfs_enc_req];
-        mov [r10 + 8], rax;                  // LPV_KEYD_REQ_PASS_LEN
+        je mkfs_enc_wr_fail;
 
         lea rdi, [rip + _init_caps];
         mov rsi, 2;                          // LPV_KEYD_OP_WRAP

@@ -785,8 +785,8 @@ module Format = structure {
         mov r12, 8;                         // FR_RESULT_SIGNED_OK (force_flag is dead)
         cmp rax, 3309;                      // MKFS_SIGN_SIG_LEN
         je mkfs_format_run_write_sb;
-        // Ring 3 has no ML-DSA signer: PDXB_SIGN_STUB writes the volume unsigned, reported as OK.
-        mov r12, 0;                         // FR_RESULT_OK
+        // Ring 3 has no ML-DSA signer: PDXB_SIGN_STUB writes the volume unsigned, and the record says so.
+        mov r12, 10;                        // FR_RESULT_UNSIGNED_OK
         mov r10, 0xFFFFFFFFFFFFFFFE;        // PDXB_SIGN_STUB (tools/build/user-sign-stub.pdx)
         cmp rax, r10;
         jne mkfs_format_run_sign_fail;
@@ -848,7 +848,7 @@ module Format = structure {
         syscall;
 
         mov rdi, rbx;
-        mov rsi, r12;                       // FR_RESULT_SIGNED_OK, or FR_RESULT_OK when unsigned
+        mov rsi, r12;                       // FR_RESULT_SIGNED_OK or FR_RESULT_UNSIGNED_OK
         xor rdx, rdx;
         call mkfs_sp_emit_result;           // M3 (#10): via src/pipe_wire.pdx, not FormatRecord directly
         xor rax, rax;                       // MKFS_EXIT_OK

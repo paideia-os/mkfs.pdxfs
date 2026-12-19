@@ -384,6 +384,8 @@ module FormatRecord = structure {
   //     exercises it.
   // -------------------------------------------------------------------------
   pub let FR_RESULT_UPGRADE_NOT_IMPLEMENTED : u64 = 9
+  // Written without a signature: ring 3 has no ML-DSA signer (the sign stub), paideia-os#2579.
+  pub let FR_RESULT_UNSIGNED_OK            : u64 = 10
 
   // --- Literal chunks for format_record_emit_result. Lengths verified via
   //     `python3 -c "print(len(...))"` against each literal, same
@@ -432,6 +434,8 @@ module FormatRecord = structure {
   //     above. -------------------------------------------------------------
   pub let fr_lit_upgrade_not_implemented     : [u8; 27] = "UPGRADE_NOT_IMPLEMENTED }\n\0"
   pub let fr_lit_upgrade_not_implemented_len : u64 = 26
+  pub let fr_lit_unsigned_ok     : [u8; 15] = "UNSIGNED_OK }\n\0"
+  pub let fr_lit_unsigned_ok_len : u64 = 14
 
   // ==========================================================================
   // format_record_write_u64_dec(fd, value) -> ()
@@ -596,7 +600,17 @@ module FormatRecord = structure {
         je mkfs_fr_er_signed_ok;
         cmp r12, 9;
         je mkfs_fr_er_upgrade_not_implemented;
+        cmp r12, 10;                        // FR_RESULT_UNSIGNED_OK
+        je mkfs_fr_er_unsigned_ok;
         jmp mkfs_fr_er_non_blank;
+
+      mkfs_fr_er_unsigned_ok:
+        mov rdi, 1;
+        lea rsi, [rip + fr_lit_unsigned_ok];
+        mov rdx, 14;                        // fr_lit_unsigned_ok_len
+        mov rax, 1;
+        syscall;
+        jmp mkfs_fr_er_done;
 
       mkfs_fr_er_ok:
         mov rdi, 1;
