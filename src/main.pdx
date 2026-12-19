@@ -24,8 +24,8 @@
 //      note) in r12 for the rest of _start. This happens BEFORE target
 //      classification, so every classification outcome (file, device,
 //      invalid) gets the same audit wrapping.
-//   2b. --encrypt: Encrypt::mkfs_encrypt_refuse, commit, exit with its status
-//      (#2741; before --dry-run and before the target is touched).
+//   2b. --encrypt (file target, not --dry-run): Encrypt::mkfs_encrypt_wrap asks keyd for a
+//      wrapped DEK before the target is opened; a failure commits and exits with its status.
 //   3. Classify the target via Target::target_classify (src/target.pdx,
 //      UNCHANGED at M3).
 //   4. TARGET_FILE + --dry-run set: call PipeWire::mkfs_sp_emit_dry_run
@@ -120,8 +120,7 @@ module Main = structure {
   pub let mkfs_msg_not_implemented     : [u8; 33] = "mkfs.pdxfs: not yet implemented\n\0"
   pub let mkfs_msg_not_implemented_len : u64 = 32
 
-  // --- --encrypt must name its passphrase source; an argv error (exit 2) outranks the
-  //     in-OS refusal (src/encrypt.pdx).
+  // --- --encrypt must name its passphrase source; an argv error (exit 2) outranks keyd.
   pub let mkfs_msg_encrypt_needs_pfd     : [u8; 48] = "mkfs.pdxfs: --encrypt requires --passphrase-fd\n\0"
   pub let mkfs_msg_encrypt_needs_pfd_len : u64 = 47
 
@@ -159,8 +158,8 @@ module Main = structure {
   pub let mkfs_msg_help_l08_len : u64 = 59
   pub let mkfs_msg_help_l09     : [u8; 59] = "  --upgrade                     PDXL->PDXB rewrite (stub)\n\0"
   pub let mkfs_msg_help_l09_len : u64 = 58
-  pub let mkfs_msg_help_l10     : [u8; 73] = "  --encrypt                     (v1.1) refused: no in-OS KEK derivation\n\0"
-  pub let mkfs_msg_help_l10_len : u64 = 72
+  pub let mkfs_msg_help_l10     : [u8; 70] = "  --encrypt                     (v1.1) keyd wraps a fresh volume key\n\0"
+  pub let mkfs_msg_help_l10_len : u64 = 69
   pub let mkfs_msg_help_l11     : [u8; 66] = "  --passphrase-fd <n>           (v1.1) read passphrase from fd n\n\0"
   pub let mkfs_msg_help_l11_len : u64 = 65
   pub let mkfs_msg_help_l12     : [u8; 68] = "  --quota <spec>                (v1.1) USER=SOFT,HARD (repeatable)\n\0"
@@ -176,7 +175,7 @@ module Main = structure {
     fn () -> unsafe {
       effects: {mem, sysreg},
       capabilities: {fs, sched},
-      justification: "Dispatches argv to the help, encrypt-refusal, dry-run, file and device paths. Every path after audit_begin commits the audit record with its exit status before sys_exit. --encrypt is refused before the target is classified or opened, so a refused run destroys no data.",
+      justification: "Dispatches argv to the help, dry-run, file and device paths. Every path after audit_begin commits the audit record with its exit status before sys_exit. The keyd wrap runs before the target is opened, so a failed wrap destroys no data.",
       block: {
         mov r12, rdi;                       // r12 = argc
         mov r13, rsi;                       // r13 = argv
@@ -290,7 +289,7 @@ module Main = structure {
         syscall;
         mov rdi, 1;
         lea rsi, [rip + mkfs_msg_help_l10];
-        mov rdx, 72;                         // mkfs_msg_help_l10_len
+        mov rdx, 69;                         // mkfs_msg_help_l10_len
         mov rax, 1;
         syscall;
         mov rdi, 1;
@@ -353,13 +352,6 @@ module Main = structure {
         call mkfs_audit_begin;
         mov r12, rax;                        // r12 = audit_id (argc is dead; see module header)
 
-        // ---- --encrypt fails closed before dry-run or any target access (src/encrypt.pdx):
-        //      a preview of a run that would be refused is the refusal.
-        mov rax, rbx;
-        and rax, 0x80;                       // Argv::PA_FLAG_ENCRYPT
-        cmp rax, 0;
-        jne mkfs_main_encrypt_refuse;
-
         // ---- 1.1.4 fixup (#29): --dry-run short-circuit (mirrors mount.pdxfs#26). ----
         // --dry-run is an INTENT preview -- it MUST NOT gate on the real
         // classification of <target>. Prior placement had the gate INSIDE
@@ -388,8 +380,20 @@ module Main = structure {
         jmp mkfs_main_not_implemented;        // Target::TARGET_INVALID
 
       mkfs_main_file_real:
+        // ---- --encrypt: keyd wraps a fresh DEK before the target is opened (src/encrypt.pdx).
+        mov rax, rbx;
+        and rax, 0x80;                       // Argv::PA_FLAG_ENCRYPT
+        cmp rax, 0;
+        je mkfs_main_file_format;
+        mov rdi, [r14 + 40];                 // Argv::PA_OFF_PASSPHRASE_FD
+        mov rsi, r15;                        // target_ptr
+        call mkfs_encrypt_wrap;
+        cmp rax, 0;
+        jne mkfs_main_encrypt_failed;
+
+      mkfs_main_file_format:
         // ---- M2 (#4/#5/#6/#7), extended M3 (#9) to sign, extended
-        //      LV11-025 (#25) to pass flags for the --quota stamp: real write path.
+        //      LV11-025 (#25) to pass flags for the --quota and --encrypt stamps: real write path.
         mov rdi, r15;                        // target_ptr
         mov rax, rbx;
         and rax, 0x1;                        // Argv::PA_FLAG_FORCE
@@ -480,10 +484,8 @@ module Main = structure {
         syscall;
         hlt;
 
-      mkfs_main_encrypt_refuse:
-        mov rdi, r15;                        // target_ptr
-        call mkfs_encrypt_refuse;            // src/encrypt.pdx
-        mov r13, rax;                        // Encrypt::MKFS_EXIT_ENCRYPT_UNAVAILABLE
+      mkfs_main_encrypt_failed:
+        mov r13, rax;                        // Encrypt::MKFS_EXIT_ENCRYPT_FAILED
         mov rdi, r12;                        // audit_id
         mov rsi, r13;
         call mkfs_audit_commit;

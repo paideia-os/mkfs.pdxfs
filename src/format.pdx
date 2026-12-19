@@ -270,7 +270,8 @@
 //
 // Issue #25 (LV11-025): `mkfs_format_run` takes the argv `flags` word, which drives the
 // quota stamp (`Quota::mkfs_quota_apply_flag`) between build_superblock and encode.
-// `--encrypt` never reaches this file: main.pdx refuses it first (src/encrypt.pdx, #2741).
+// `--encrypt` (#2579): the v2/encrypted stamp before encode and keyd's wrapped DEK after it
+// (src/encrypt.pdx); main.pdx has the wrap from keyd before this runs.
 
 module Format = structure {
 
@@ -752,11 +753,20 @@ module Format = structure {
         call mkfs_quota_apply_flag;         // src/quota.pdx
 
         lea rdi, [rip + mkfs_format_sb_summary];
+        mov rsi, [rip + mkfs_format_v11_flags];
+        call mkfs_encrypt_apply_flag;       // src/encrypt.pdx
+
+        lea rdi, [rip + mkfs_format_sb_summary];
         lea rsi, [rip + mkfs_format_sb_encoded];
         mov rdx, 4096;                      // PDXB_ONDISK_BYTES
         call pdxb_encode_superblock;
         cmp rax, 4096;                      // PDXB_ONDISK_BYTES
         jne mkfs_format_run_encode_fail;
+
+        // The wrapped DEK sits inside the signed range, ahead of epoch_counter.
+        lea rdi, [rip + mkfs_format_sb_encoded];
+        mov rsi, [rip + mkfs_format_v11_flags];
+        call mkfs_encrypt_apply_wrap;       // src/encrypt.pdx
 
         // Anchors sit inside the signed range [0, 696): after encode (its zero-fill), before sign.
         lea rdi, [rip + mkfs_format_sb_encoded];
@@ -772,8 +782,16 @@ module Format = structure {
         add rdx, 696;                       // MKFS_SIGN_SIG_OFFSET (PDXB_D_OFF_SIG)
         mov rcx, 3309;                      // MKFS_SIGN_SIG_LEN (MLDSA65_SIG_LEN)
         call pdxb_sign_superblock;
+        mov r12, 8;                         // FR_RESULT_SIGNED_OK (force_flag is dead)
         cmp rax, 3309;                      // MKFS_SIGN_SIG_LEN
+        je mkfs_format_run_write_sb;
+        // Ring 3 has no ML-DSA signer: PDXB_SIGN_STUB writes the volume unsigned, reported as OK.
+        mov r12, 0;                         // FR_RESULT_OK
+        mov r10, 0xFFFFFFFFFFFFFFFE;        // PDXB_SIGN_STUB (tools/build/user-sign-stub.pdx)
+        cmp rax, r10;
         jne mkfs_format_run_sign_fail;
+
+      mkfs_format_run_write_sb:
 
         mov rdi, r14;
         lea rsi, [rip + mkfs_format_sb_encoded];
@@ -830,7 +848,7 @@ module Format = structure {
         syscall;
 
         mov rdi, rbx;
-        mov rsi, 8;                         // FR_RESULT_SIGNED_OK (M3, #9 -- was FR_RESULT_OK at M2)
+        mov rsi, r12;                       // FR_RESULT_SIGNED_OK, or FR_RESULT_OK when unsigned
         xor rdx, rdx;
         call mkfs_sp_emit_result;           // M3 (#10): via src/pipe_wire.pdx, not FormatRecord directly
         xor rax, rax;                       // MKFS_EXIT_OK

@@ -18,6 +18,7 @@
  KIND_BLKDEV             0x00F   # open+write+flush+query (device target)
  KIND_SIG_KEY            0x001   # superblock re-sign, placeholder seed
  KIND_IPC_ENDPOINT       0x001   # semantic-pipe stdout, deferred
+ KIND_IPC_ENDPOINT       0x00B   # keyd --encrypt wrap: send on endpoint 25 (slot 20), receive on reply endpoint 27 (slot 21); _init_caps in encrypt.pdx
 
 # Notes (carried forward from the R53 prose decl + the M4-001 adoption
 # inventory, design/user/fs-tools-caps.md §2.1):

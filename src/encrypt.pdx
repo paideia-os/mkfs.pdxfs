@@ -1,36 +1,160 @@
-// --encrypt fails closed. KEK derivation belongs to the volume-key service, not to this image
-// (paideia-os design/pdxfs/kek-derivation-home.md), so mkfs links no KDF.
+// --encrypt: keyd draws a DEK, salt and nonce, derives the KEK from the passphrase and wraps the DEK
+// (paideia-os design/pdxfs/keyd-protocol.md). This image links no KDF and never holds the DEK; it
+// stamps the wrapped record into a v2 superblock.
 
 module Encrypt = structure {
 
-  pub let MKFS_EXIT_ENCRYPT_UNAVAILABLE : u64 = 8
+  pub let MKFS_EXIT_ENCRYPT_FAILED : u64 = 8
 
-  pub let mkfs_msg_encrypt_unavailable     : [u8; 70] = "mkfs.pdxfs: --encrypt refused: KEK derivation is not available in-OS\n\0"
-  pub let mkfs_msg_encrypt_unavailable_len : u64 = 69
+  // Slot 20: send (direction 0) on keyd's endpoint 25; slot 21: receive (direction 1) on this image's
+  // reply endpoint 27
+  // (paideia-os design/capabilities/loader-seeded-slot-allocation.md). lpv_keyd_call reads both here.
+  pub let _init_caps_count : u64 = 2
+  pub let _init_caps : [u64; 4] = [
+    0x0000000A00050014,
+    0x0000000000000019,
+    0x0000000900050015,
+    0x000000000001001B
+  ]
 
-  // mkfs_encrypt_refuse(target_ptr) -> MKFS_EXIT_ENCRYPT_UNAVAILABLE
-  // Writes the fd-2 diagnostic and the FAIL record; the caller commits the audit record and exits.
-  pub let mkfs_encrypt_refuse : (u64) -> u64 !{mem, sysreg} @{fs} =
-    fn (target_ptr: u64) -> unsafe {
-      effects: {mem, sysreg}, capabilities: {fs},
-      justification: "Refuses before the passphrase is read or the target opened, so a refused run consumes no secret and destroys no data. The FAIL record carries libpdx-volume's not-implemented crypto code.",
+  pub let mut mkfs_enc_req  : [u8; 384] = uninit @align(8)   // LPV_KEYD_REQ_BYTES
+  pub let mut mkfs_enc_rep  : [u8; 96] = uninit @align(8)    // LPV_KEYD_REPLY_BYTES
+  // Superblock [192, 268): wrapped DEK, kdf salt, wrap nonce (LPV_KEYD_WRAP_BYTES), then 4 zero bytes.
+  pub let mut mkfs_enc_wrap : [u64; 10] = uninit @align(8)
+
+  pub let mkfs_msg_encrypt_failed     : [u8; 42] = "mkfs.pdxfs: --encrypt: keyd did not wrap\n\0"
+  pub let mkfs_msg_encrypt_failed_len : u64 = 41
+
+  // mkfs_encrypt_wrap(passphrase_fd, target_ptr) -> 0 | MKFS_EXIT_ENCRYPT_FAILED
+  //   Reads the passphrase into keyd's request and asks keyd for a wrapped DEK, kept in mkfs_enc_wrap.
+  //   On failure it writes the diagnostic and the FAIL record (error: the LPV_KEYD_* status, or 0 for
+  //   an unreadable passphrase). The request is zero on return.
+  pub let mkfs_encrypt_wrap : (u64, u64) -> u64 !{mem, sysreg} @{fs, cap, sched} =
+    fn (passphrase_fd: u64) (target_ptr: u64) -> unsafe {
+      effects: {mem, sysreg}, capabilities: {fs, cap, sched},
+      justification: "Runs before the target is opened, so a refused wrap consumes the passphrase but destroys no data. rbx keeps target_ptr and r12 the status across the calls; the third push aligns them.",
       block: {
         push rbx;
-        mov rbx, rdi;                        // target_ptr
+        push r12;
+        push r13;
+        mov rbx, rsi;
 
-        mov rdi, 2;                          // fd = stderr
-        lea rsi, [rip + mkfs_msg_encrypt_unavailable];
-        mov rdx, 69;                         // mkfs_msg_encrypt_unavailable_len
-        mov rax, 1;                          // SC+ ID 1 = sys_write
+        lea rsi, [rip + mkfs_enc_req];
+        add rsi, 128;                        // LPV_KEYD_REQ_PASS
+        mov rdx, 256;                        // LPV_KEYD_PASS_MAX
+        mov rax, 0;                          // sys_read (rdi = passphrase_fd)
         syscall;
+        xor r12, r12;
+        cmp rax, 0;
+        jle mkfs_enc_wr_fail;
+        lea r10, [rip + mkfs_enc_req];
+        mov [r10 + 8], rax;                  // LPV_KEYD_REQ_PASS_LEN
 
+        lea rdi, [rip + _init_caps];
+        mov rsi, 2;                          // LPV_KEYD_OP_WRAP
+        lea rdx, [rip + mkfs_enc_req];
+        lea rcx, [rip + mkfs_enc_rep];
+        call lpv_keyd_call;                  // libpdx-volume keyd_wire.pdx
+        mov r12, rax;
+        cmp rax, 0;                          // LPV_KEYD_OK
+        jne mkfs_enc_wr_fail;
+
+        lea r10, [rip + mkfs_enc_rep];
+        lea r11, [rip + mkfs_enc_wrap];
+        xor rcx, rcx;
+      mkfs_enc_wr_copy:
+        mov rax, [r10 + rcx * 8 + 16];       // LPV_KEYD_REP_BODY
+        mov [r11 + rcx * 8], rax;
+        add rcx, 1;
+        cmp rcx, 10;
+        jb mkfs_enc_wr_copy;
+        xor rax, rax;
+        jmp mkfs_enc_wr_out;
+
+      mkfs_enc_wr_fail:
+        lea rdi, [rip + mkfs_enc_req];
+        xor rax, rax;
+        xor rcx, rcx;
+      mkfs_enc_wr_wipe:
+        mov [rdi + rcx * 8], rax;
+        add rcx, 1;
+        cmp rcx, 48;                         // LPV_KEYD_REQ_BYTES / 8
+        jb mkfs_enc_wr_wipe;
+        mov rdi, 2;                          // stderr
+        lea rsi, [rip + mkfs_msg_encrypt_failed];
+        mov rdx, 41;                         // mkfs_msg_encrypt_failed_len
+        mov rax, 1;                          // sys_write
+        syscall;
         mov rdi, rbx;
         mov rsi, 1;                          // FormatRecord::FR_RESULT_FAIL
-        mov rdx, 0x0901;                     // libpdx-volume LPV_CRYPTO_ERR_NOT_IMPL
+        mov rdx, r12;
         call mkfs_sp_emit_result;            // src/pipe_wire.pdx
+        mov rax, 8;                          // MKFS_EXIT_ENCRYPT_FAILED
 
+      mkfs_enc_wr_out:
+        pop r13;
+        pop r12;
         pop rbx;
-        mov rax, 8;                          // MKFS_EXIT_ENCRYPT_UNAVAILABLE
+        ret;
+      }
+    }
+
+  // mkfs_encrypt_apply_flag(summary_ptr, flags): with --encrypt, version 2 and PDXB_FLAG_ENCRYPTED.
+  pub let mkfs_encrypt_apply_flag : (u64, u64) -> () !{mem} @{} =
+    fn (summary_ptr: u64) (flags: u64) -> unsafe {
+      effects: {mem}, capabilities: {},
+      justification: "Mirrors mkfs_quota_apply_flag; the two compose in either order. The third push aligns the setter calls.",
+      block: {
+        push rbx;
+        push r12;
+        push r13;
+        mov rbx, rdi;
+        mov rax, rsi;
+        and rax, 0x80;                       // Argv::PA_FLAG_ENCRYPT
+        cmp rax, 0;
+        je mkfs_enc_af_done;
+
+        mov rdi, rbx;
+        mov rsi, 2;                          // PDXB_VERSION_V2
+        call pdxb_sb_set_version;
+        mov rdi, rbx;
+        call pdxb_sb_get_flags;
+        mov r12, rax;
+        or r12, 0x10;                        // PDXB_FLAG_ENCRYPTED
+        mov rdi, rbx;
+        mov rsi, r12;
+        call pdxb_sb_set_flags;
+
+      mkfs_enc_af_done:
+        pop r13;
+        pop r12;
+        pop rbx;
+        ret;
+      }
+    }
+
+  // mkfs_encrypt_apply_wrap(encoded_sb_ptr, flags): with --encrypt, mkfs_enc_wrap into superblock
+  //   [192, 268) (PDXB_D_OFF_WRAPPED_DEK). After encode, before the signature.
+  pub let mkfs_encrypt_apply_wrap : (u64, u64) -> () !{mem} @{} =
+    fn (encoded_sb_ptr: u64) (flags: u64) -> unsafe {
+      effects: {mem}, capabilities: {},
+      justification: "Nine qwords and one dword: the record ends at 268, where epoch_counter begins.",
+      block: {
+        mov rax, rsi;
+        and rax, 0x80;                       // Argv::PA_FLAG_ENCRYPT
+        cmp rax, 0;
+        je mkfs_enc_aw_done;
+        lea r10, [rip + mkfs_enc_wrap];
+        xor rcx, rcx;
+      mkfs_enc_aw_copy:
+        mov rax, [r10 + rcx * 8];
+        mov [rdi + rcx * 8 + 192], rax;
+        add rcx, 1;
+        cmp rcx, 9;
+        jb mkfs_enc_aw_copy;
+        mov rax, [r10 + 72];
+        mov_d [rdi + 264], rax;              // the last 4 nonce bytes
+      mkfs_enc_aw_done:
         ret;
       }
     }

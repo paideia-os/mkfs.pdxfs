@@ -1,0 +1,102 @@
+// --encrypt without keyd: an unreadable passphrase fd fails the wrap with its own exit status and a
+// zero request; the flag stamp makes the summary v2 and encrypted; the wrap record lands in
+// superblock [192, 268) and leaves epoch_counter alone. Returns 0 or the failing step.
+
+module TestEncryptWrap = structure {
+
+  pub let mut tew_summary : [u64; 22] = uninit @align(8)   // SB_SUMMARY_SLOTS
+  pub let mut tew_sb      : [u64; 512] = uninit @align(8)  // PDXB_SB_BYTES
+  pub let tew_target : [u8; 8] = "/tmp/t\0\0"
+
+  pub let test_encrypt_wrap : () -> u64 !{mem, sysreg} @{fs, cap, sched} =
+    fn () -> unsafe {
+      effects: {mem, sysreg}, capabilities: {fs, cap, sched},
+      justification: "The only syscalls are a read on fd -1 and the FAIL record's write; both behave the same on the host and in the OS. rbx carries the step.",
+      block: {
+        push rbx;
+        mov rbx, 1;
+        lea r10, [rip + mkfs_enc_req];
+        mov rax, 0x4141414141414141;
+        mov [r10 + 128], rax;
+        mov rdi, 0xFFFFFFFFFFFFFFFF;     // no such fd
+        lea rsi, [rip + tew_target];
+        call mkfs_encrypt_wrap;
+        cmp rax, 8;                      // Encrypt::MKFS_EXIT_ENCRYPT_FAILED
+        jne tew_fail;
+        lea r10, [rip + mkfs_enc_req];
+        mov rax, [r10 + 128];
+        cmp rax, 0;
+        jne tew_fail;
+
+        mov rbx, 2;
+        lea rdi, [rip + tew_summary];
+        mov rsi, 1;                      // PDXB_VERSION_V1
+        call pdxb_sb_set_version;
+        lea rdi, [rip + tew_summary];
+        mov rsi, 0x08;                   // PDXB_FLAG_HAS_QUOTA, kept
+        call pdxb_sb_set_flags;
+        lea rdi, [rip + tew_summary];
+        mov rsi, 0x80;                   // Argv::PA_FLAG_ENCRYPT
+        call mkfs_encrypt_apply_flag;
+        lea rdi, [rip + tew_summary];
+        call pdxb_sb_get_version;
+        cmp rax, 2;
+        jne tew_fail;
+        lea rdi, [rip + tew_summary];
+        call pdxb_sb_get_flags;
+        cmp rax, 0x18;
+        jne tew_fail;
+
+        mov rbx, 3;
+        lea r10, [rip + mkfs_enc_wrap];
+        mov rax, 0x5555555555555555;
+        xor rcx, rcx;
+      tew_fill:
+        mov [r10 + rcx * 8], rax;
+        add rcx, 1;
+        cmp rcx, 10;
+        jb tew_fill;
+        lea r10, [rip + tew_sb];
+        mov rax, 0xEEEEEEEEEEEEEEEE;
+        mov [r10 + 264], rax;            // nonce tail and epoch_counter's low half
+        mov [r10 + 184], rax;
+        lea rdi, [rip + tew_sb];
+        xor rsi, rsi;                    // no --encrypt: untouched
+        call mkfs_encrypt_apply_wrap;
+        lea r10, [rip + tew_sb];
+        mov rax, [r10 + 264];
+        mov r11, 0xEEEEEEEEEEEEEEEE;
+        cmp rax, r11;
+        jne tew_fail;
+
+        mov rbx, 4;
+        lea rdi, [rip + tew_sb];
+        mov rsi, 0x80;                   // Argv::PA_FLAG_ENCRYPT
+        call mkfs_encrypt_apply_wrap;
+        lea r10, [rip + tew_sb];
+        mov rax, [r10 + 192];
+        mov r11, 0x5555555555555555;
+        cmp rax, r11;
+        jne tew_fail;
+        mov rax, [r10 + 256];
+        cmp rax, r11;
+        jne tew_fail;
+        mov rax, [r10 + 264];
+        mov r11, 0xEEEEEEEE55555555;     // 4 nonce bytes, then epoch_counter untouched
+        cmp rax, r11;
+        jne tew_fail;
+        mov rax, [r10 + 184];
+        mov r11, 0xEEEEEEEEEEEEEEEE;
+        cmp rax, r11;
+        jne tew_fail;
+
+        xor rax, rax;
+        pop rbx;
+        ret;
+      tew_fail:
+        mov rax, rbx;
+        pop rbx;
+        ret
+      }
+    }
+}

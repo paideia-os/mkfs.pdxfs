@@ -1,5 +1,13 @@
 # mkfs.pdxfs — CHANGELOG
 
+## 1.4.0 (paideia-os#2579)
+
+- `--encrypt` asks keyd for a fresh DEK wrapped under the passphrase's KEK (paideia-os `design/pdxfs/keyd-protocol.md`) and writes a v2 superblock with `PDXB_FLAG_ENCRYPTED` and the wrapped DEK, salt and nonce at [192, 268). The image links no KDF and never holds the DEK. A failed wrap exits `MKFS_EXIT_ENCRYPT_FAILED` (8, the number the refusal used) before the target is opened.
+- `--dry-run --encrypt` previews without asking keyd.
+- In ring 3 `pdxb_sign_superblock` is the stub, so a file target is written unsigned and reported `OK`, not `FAIL`; signed writes stay `SIGNED_OK`.
+- `_init_caps` seeds slot 20 (send on keyd's endpoint 25) and slot 21 (reply endpoint 27). Needs libpdx-volume 1.6.0 (`lpv_keyd_call`).
+- `tests/test_encrypt_wrap.pdx` replaces `test_encrypt_refused.pdx`.
+
 ## 1.3.1 (paideia-os#2579, #2581)
 
 - A fresh volume carries the clean-unmount flag and `mount_gen` 1, as the kernel and host formatters write it.
