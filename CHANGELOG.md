@@ -7,6 +7,7 @@
 - A previously refused path now succeeds: an in-OS file-target format used to fail closed with `FAIL` at signing, because ring 3 has only the sign stub. It now writes the volume unsigned and reports the new `UNSIGNED_OK` (10). Signed writes stay `SIGNED_OK`.
 - The passphrase is the fd's first line without its newline (libpdx-volume `lpv_keyd_read_passphrase`).
 - A failed wrap writes `mkfs.pdxfs: --encrypt: keyd did not wrap: stage=<read|send|recv|status> rc=0x<hex>` to stderr.
+- A file target on tmpfs formats: every zero-fill write now ends at a 4 KiB file boundary, because tmpfs refuses a write that crosses a page. The first such write used to fail with `FAIL, error: 5`. Progress is counted from the bytes written, since the syscall does not preserve `rdx`. The bitmap block is written whole, so the journal starts at `MKFS_JOURNAL_LBA` as the superblock says.
 - `_init_caps` seeds slot 20 (send on keyd's endpoint 25) and slot 21 (reply endpoint 27). Needs libpdx-volume 1.6.0 (`lpv_keyd_call`).
 - `tests/test_encrypt_wrap.pdx` replaces `test_encrypt_refused.pdx`.
 

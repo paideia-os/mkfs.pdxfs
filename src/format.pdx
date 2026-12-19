@@ -362,65 +362,55 @@ module Format = structure {
   pub let mut mkfs_sign_seed_zero    : [u8; 32]   = uninit @align(8)  // MLDSA65_SEED_LEN  (placeholder ML-DSA-65 seed, M3, #9)
 
   // ==========================================================================
-  // mkfs_format_write_zeros(fd, total_bytes) -> u64
+  // mkfs_format_write_zeros(fd, total_bytes, file_off) -> u64 (file_off: where these bytes start)
   //   (0 on success, or the negative errno from the first failing
   //   sys_write -- same sentinel convention as a raw syscall return)
   //
-  // Writes `total_bytes` zero bytes to `fd` at its current cursor
-  // position, via repeated sys_write calls of at most 4096 bytes each
-  // (mkfs_format_zero_buf's fixed size). This is the mechanism this
-  // whole file uses instead of lseek + a single big write, or instead
-  // of a giant .bss buffer sized to the largest zero-fill span needed
-  // (the journal region can be arbitrarily large per --journal-size) --
-  // see module header for why lseek is unavailable.
-  //
-  // A non-negative sys_write return is trusted to mean "the whole
-  // requested chunk was written" with no short-write retry loop, same
-  // posture src/user/cat.pdx documents for its own sys_write calls
-  // ("a short write would technically require a retry loop... adding
-  // one here would be defensive dead code at this round").
-  //
-  // Register plan: rbx = fd, r12 = remaining byte count, both SysV
-  // callee-save, pushed on entry and popped before either `ret`.
+  // Writes `total_bytes` zero bytes at the fd's cursor (no lseek in-OS), in writes that end at the
+  // next 4 KiB file boundary: tmpfs refuses a write that crosses a page.
   // ==========================================================================
-  pub let mkfs_format_write_zeros : (u64, u64) -> u64 !{mem, sysreg} @{fs} =
-    fn (fd: u64) (total_bytes: u64) -> unsafe {
+  pub let mkfs_format_write_zeros : (u64, u64, u64) -> u64 !{mem, sysreg} @{fs} =
+    fn (fd: u64) (total_bytes: u64) (file_off: u64) -> unsafe {
       effects: {mem, sysreg}, capabilities: {fs},
-      justification: "mkfs.pdxfs.M2-002 (#5): mkfs_format_write_zeros entry point. push rbx; push r12. rbx=fd, r12=remaining bytes. Loop (mkfs_format_wz_loop): `cmp r12, 0; je mkfs_format_wz_done` (all bytes written -- success, rax=0). Otherwise compute this iteration's chunk size in rdx via a branch-based min(remaining, 4096): `mov rdx, r12; cmp rdx, 4096; jbe mkfs_format_wz_have_chunk` (remaining already <= 4096, rdx is correct as-is) else `mov rdx, 4096`. sys_write(rdi=rbx, rsi=&mkfs_format_zero_buf, rdx=chunk, rax=1); `cmp rax, 0; jl mkfs_format_wz_err` returns the negative errno unchanged (rax untouched since the syscall) with rbx/r12 popped first. On success: `sub r12, rdx` (register-only, no add-reg-mem) and loop. Pops rbx/r12 (reverse push order) before every return. No `add reg,[mem]`. No `test`. Labels prefixed mkfs_format_wz_.",
+      justification: "Each write stays inside one 4 KiB page of the file, because tmpfs refuses one that crosses. Progress is the count the kernel returned: the syscall does not preserve rdx. A zero-byte write is -EIO, not a spin.",
       block: {
         push rbx;
         push r12;
-
-        mov rbx, rdi;                       // rbx = fd
-        mov r12, rsi;                       // r12 = remaining bytes
+        push r13;
+        mov rbx, rdi;                       // fd
+        mov r12, rsi;                       // bytes left
+        mov r13, rdx;                       // file offset
 
       mkfs_format_wz_loop:
         cmp r12, 0;
         je mkfs_format_wz_done;
-
-        mov rdx, r12;
-        cmp rdx, 4096;
-        jbe mkfs_format_wz_have_chunk;
+        mov rax, r13;
+        and rax, 0xFFF;
         mov rdx, 4096;
+        sub rdx, rax;                       // room left in this page
+        cmp rdx, r12;
+        jbe mkfs_format_wz_have_chunk;
+        mov rdx, r12;
 
       mkfs_format_wz_have_chunk:
         mov rdi, rbx;
         lea rsi, [rip + mkfs_format_zero_buf];
-        mov rax, 1;
+        mov rax, 1;                         // sys_write
         syscall;
         cmp rax, 0;
-        jl mkfs_format_wz_err;
-
-        sub r12, rdx;
+        jl mkfs_format_wz_out;
+        je mkfs_format_wz_short;
+        sub r12, rax;
+        add r13, rax;
         jmp mkfs_format_wz_loop;
 
-      mkfs_format_wz_err:
-        pop r12;
-        pop rbx;
-        ret;
-
+      mkfs_format_wz_short:
+        mov rax, 0xFFFFFFFFFFFFFFFB;        // -EIO
+        jmp mkfs_format_wz_out;
       mkfs_format_wz_done:
         xor rax, rax;
+      mkfs_format_wz_out:
+        pop r13;
         pop r12;
         pop rbx;
         ret;
@@ -822,13 +812,15 @@ module Format = structure {
 
         mov rdi, r14;
         mov rsi, 32512;                     // (256 - 2) * 128
+        mov rdx, 4352;                      // MKFS_ITABLE_LBA * MKFS_BLOCK_SIZE + 2 * MKFS_INODE_SIZE
         call mkfs_format_write_zeros;
         cmp rax, 0;
         jl mkfs_format_run_close_fail;
 
         // ---- Phase 5: allocator bitmap zeros. -----------------------------
         mov rdi, r14;
-        mov rsi, 1024;                      // MKFS_BITMAP_BYTES
+        mov rsi, 4096;                      // the bitmap block: MKFS_BITMAP_BYTES and its zero tail
+        mov rdx, 36864;                     // MKFS_ALLOC_LBA * MKFS_BLOCK_SIZE
         call mkfs_format_write_zeros;
         cmp rax, 0;
         jl mkfs_format_run_close_fail;
@@ -838,6 +830,7 @@ module Format = structure {
         shl r8, 12;                         // journal_size_blocks * 4096
         mov rdi, r14;
         mov rsi, r8;
+        mov rdx, 40960;                     // MKFS_JOURNAL_LBA * MKFS_BLOCK_SIZE
         call mkfs_format_write_zeros;
         cmp rax, 0;
         jl mkfs_format_run_close_fail;
