@@ -6,6 +6,7 @@
 - `--dry-run --encrypt` previews without asking keyd.
 - A previously refused path now succeeds: an in-OS file-target format used to fail closed with `FAIL` at signing, because ring 3 has only the sign stub. It now writes the volume unsigned and reports the new `UNSIGNED_OK` (10). Signed writes stay `SIGNED_OK`.
 - The passphrase is the fd's first line without its newline (libpdx-volume `lpv_keyd_read_passphrase`).
+- A failed wrap writes `mkfs.pdxfs: --encrypt: keyd did not wrap: stage=<read|send|recv|status> rc=0x<hex>` to stderr.
 - `_init_caps` seeds slot 20 (send on keyd's endpoint 25) and slot 21 (reply endpoint 27). Needs libpdx-volume 1.6.0 (`lpv_keyd_call`).
 - `tests/test_encrypt_wrap.pdx` replaces `test_encrypt_refused.pdx`.
 

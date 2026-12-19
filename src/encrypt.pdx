@@ -22,13 +22,14 @@ module Encrypt = structure {
   // Superblock [192, 268): wrapped DEK, kdf salt, wrap nonce (LPV_KEYD_WRAP_BYTES), then 4 zero bytes.
   pub let mut mkfs_enc_wrap : [u64; 10] = uninit @align(8)
 
-  pub let mkfs_msg_encrypt_failed     : [u8; 42] = "mkfs.pdxfs: --encrypt: keyd did not wrap\n\0"
-  pub let mkfs_msg_encrypt_failed_len : u64 = 41
+  // lpv_keyd_report appends ": stage=<...> rc=0x<...>" and the newline.
+  pub let mkfs_msg_encrypt_failed     : [u8; 41] = "mkfs.pdxfs: --encrypt: keyd did not wrap\0"
+  pub let mkfs_msg_encrypt_failed_len : u64 = 40
 
   // mkfs_encrypt_wrap(passphrase_fd, target_ptr) -> 0 | MKFS_EXIT_ENCRYPT_FAILED
   //   Reads the fd's first line into keyd's request and asks keyd for a wrapped DEK, kept in mkfs_enc_wrap.
-  //   On failure it writes the diagnostic and the FAIL record (error: the LPV_KEYD_* status, or 0 for
-  //   an unreadable passphrase). The request is zero on return.
+  //   On failure it writes the diagnostic with the stage and raw value, and the FAIL record (error: the
+  //   LPV_KEYD_* status, or 0 for an unreadable passphrase). The request is zero on return.
   pub let mkfs_encrypt_wrap : (u64, u64) -> u64 !{mem, sysreg} @{fs, cap, sched} =
     fn (passphrase_fd: u64) (target_ptr: u64) -> unsafe {
       effects: {mem, sysreg}, capabilities: {fs, cap, sched},
@@ -77,9 +78,8 @@ module Encrypt = structure {
         jb mkfs_enc_wr_wipe;
         mov rdi, 2;                          // stderr
         lea rsi, [rip + mkfs_msg_encrypt_failed];
-        mov rdx, 41;                         // mkfs_msg_encrypt_failed_len
-        mov rax, 1;                          // sys_write
-        syscall;
+        mov rdx, 40;                         // mkfs_msg_encrypt_failed_len
+        call lpv_keyd_report;                // libpdx-volume keyd_wire.pdx
         mov rdi, rbx;
         mov rsi, 1;                          // FormatRecord::FR_RESULT_FAIL
         mov rdx, r12;
